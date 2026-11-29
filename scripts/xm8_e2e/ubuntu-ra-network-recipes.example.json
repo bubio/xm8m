@@ -637,7 +637,7 @@
         },
         {
           "action": "expect",
-          "text": "RA OFFLINE"
+          "text": "RA HARD"
         },
         {
           "action": "network",
@@ -657,7 +657,7 @@
         },
         {
           "action": "expect",
-          "text": "RA OFFLINE"
+          "text": "RA HARD"
         },
         {
           "action": "hold",
@@ -859,7 +859,7 @@
         },
         {
           "action": "expect",
-          "text": "RA OFFLINE"
+          "text": "RA HARD"
         },
         {
           "action": "network",
@@ -879,7 +879,7 @@
         },
         {
           "action": "expect",
-          "text": "RA OFFLINE"
+          "text": "RA HARD"
         },
         {
           "action": "hold",
@@ -1218,6 +1218,197 @@
           }
         ]
       }
+    },
+    "network.drive1-unregistered": {
+      "calibrated": false,
+      "steps": [
+        {
+          "action": "network",
+          "state": "down"
+        },
+        {
+          "action": "expect",
+          "text": "RA: disconnected",
+          "region": [
+            180,
+            240,
+            1100,
+            311
+          ],
+          "timeout": 30
+        },
+        {
+          "action": "observe_ra",
+          "phase": "disconnected"
+        },
+        {
+          "action": "hold",
+          "keys": "Escape Home Return Home Down Down Return"
+        },
+        {
+          "action": "expect",
+          "text": "USER_DISK",
+          "region": [
+            500,
+            787,
+            850,
+            824
+          ]
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver"
+        },
+        {
+          "action": "expect",
+          "text": "RA OFFLINE"
+        },
+        {
+          "action": "network",
+          "state": "up"
+        },
+        {
+          "action": "hold",
+          "keys": "End Up Up Up Up Return Home"
+        },
+        {
+          "action": "observe_ra",
+          "phase": "after_reconnect"
+        },
+        {
+          "action": "hold",
+          "keys": "Escape"
+        },
+        {
+          "action": "expect",
+          "text": "RA OFFLINE"
+        },
+        {
+          "action": "hold",
+          "keys": "Home Return Home Return"
+        },
+        {
+          "action": "expect",
+          "text": "DISK_A",
+          "region": [
+            500,
+            787,
+            850,
+            824
+          ]
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver"
+        },
+        {
+          "action": "hold",
+          "keys": "End Up Return"
+        },
+        {
+          "action": "expect",
+          "text": "Yes (Reset)"
+        },
+        {
+          "action": "hold",
+          "keys": "Home Return"
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver"
+        },
+        {
+          "action": "hold",
+          "keys": "End Up Up Up Up Return Home"
+        },
+        {
+          "action": "observe_ra",
+          "phase": "before_identification"
+        },
+        {
+          "action": "expect",
+          "text": "RA: Ys",
+          "region": [
+            180,
+            240,
+            1100,
+            311
+          ],
+          "timeout": 45
+        },
+        {
+          "action": "observe_ra",
+          "phase": "after_identification"
+        },
+        {
+          "action": "hold",
+          "keys": "Escape"
+        },
+        {
+          "action": "expect",
+          "text": "RA HARD"
+        }
+      ],
+      "online_setup": {
+        "calibrated": false,
+        "steps": [
+          {
+            "action": "ensure_menu",
+            "text": "XM8 Ver"
+          },
+          {
+            "action": "expect",
+            "text": "RA ON"
+          },
+          {
+            "action": "hold",
+            "keys": "Home Return Home Return"
+          },
+          {
+            "action": "hold",
+            "text": "/home/USER/xm8-e2e/ra-data/retro_pc_pi/xm8/",
+            "when_exact_line": true,
+            "keys": "Home Down Return"
+          },
+          {
+            "action": "expect",
+            "text": "E2E1"
+          },
+          {
+            "action": "click",
+            "text": "E2E1"
+          },
+          {
+            "action": "expect",
+            "text": "DISK_A"
+          },
+          {
+            "action": "hold",
+            "keys": "Escape"
+          },
+          {
+            "action": "expect",
+            "text": "RA HARD",
+            "timeout": 45
+          },
+          {
+            "action": "hold",
+            "keys": "End Up Up Up Up Return Home"
+          },
+          {
+            "action": "expect",
+            "text": "RA: Ys",
+            "region": [
+              180,
+              240,
+              1100,
+              311
+            ],
+            "timeout": 30
+          }
+        ]
+      },
+      "derived": "derived 2026-11-15 from calibrated steps of this profile; first run is its calibration check"
     }
   },
   "credential_ready": [

@@ -74,8 +74,11 @@ python3 scripts/ra_acceptance.py matrix /tmp/xm8-macos-run /tmp/xm8-android-run
 - 台帳や画像が壊れた場合はエラーで停止。AIの高確信度で補完しない。
 - matrixは複数runを並べる。OSやbuildを跨いでPASSを合成しない。
 
-実回線切断はhuman限定。文書50の独立カードを先に渡し、XM8を開いたまま復旧し、
-再送・サーバー反映を確認してから報告する。Keychainの入力・許可はユーザーに引き継ぐ。
+ホストの実回線切断（`46-network`）はhuman限定。文書50の独立カードを先に渡し、XM8を開いたまま
+復旧し、再送・サーバー反映を確認してから報告する。Keychainの入力・許可はユーザーに引き継ぐ。
+専用VM・専用AVDの中だけの通信断（`45-guest-network`）はエージェントが操作できる。AVDでは
+対象serialだけに`adb -s SERIAL shell svc wifi disable`と`svc data disable`を使い、終了時に
+事前に記録したWi-Fi・mobile dataの元状態へ戻して`guest_network_restored`を記録する。ホストの回線には触れない。
 ユーザーの設定・state・RA DB・媒体を削除・移動しない。
 
 ## TypeSafe（任意、補助判定のみ）

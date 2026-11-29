@@ -1850,7 +1850,7 @@
         },
         {
           "action": "expect",
-          "text": "RA OFFLINE",
+          "text": "RA HARD",
           "region": [
             430,
             85,
@@ -1864,7 +1864,7 @@
         },
         {
           "action": "expect",
-          "text": "RA OFFLINE",
+          "text": "RA HARD",
           "region": [
             430,
             85,
@@ -2304,7 +2304,7 @@
         },
         {
           "action": "expect",
-          "text": "RA OFFLINE",
+          "text": "RA HARD",
           "region": [
             430,
             85,
@@ -2318,7 +2318,7 @@
         },
         {
           "action": "expect",
-          "text": "RA OFFLINE",
+          "text": "RA HARD",
           "region": [
             430,
             85,
@@ -2888,6 +2888,611 @@
         }
       ],
       "calibrated": false
+    },
+    "network.drive1-unregistered": {
+      "online_setup": {
+        "calibrated": false,
+        "steps": [
+          {
+            "action": "ensure_menu",
+            "text": "XM8 Ver",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "expect",
+            "text": "RA ON",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "End Up Up Up Up Return Home"
+          },
+          {
+            "action": "expect",
+            "text": "Logout"
+          },
+          {
+            "action": "expect",
+            "text": "Now: -",
+            "region": [
+              285,
+              270,
+              650,
+              310
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "Escape Home Down Down Down Down Down"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "expect",
+            "text": "System Options",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "Home Down Down Down Down Down"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "expect",
+            "text": "8MHz",
+            "region": [
+              1040,
+              650,
+              1180,
+              686
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "End Up"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "expect",
+            "text": "DIP settings",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "Home Down Down Down Down Down Down"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "hold",
+            "keys": "Escape Escape Home"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "expect",
+            "text": "(Open)"
+          },
+          {
+            "action": "hold",
+            "keys": "Home"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "hold",
+            "keys": "Home Down"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "expect",
+            "text": "E2E1"
+          },
+          {
+            "action": "hold",
+            "keys": "Home Down"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "expect",
+            "text": "Drive 1",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "Escape"
+          },
+          {
+            "action": "expect",
+            "text": "RA HARD",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ],
+            "timeout": 45
+          },
+          {
+            "action": "expect",
+            "text": "DISK_A",
+            "region": [
+              500,
+              650,
+              835,
+              686
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "End Up Up Up Up Return Home"
+          },
+          {
+            "action": "expect",
+            "text": "RA: Ys",
+            "region": [
+              285,
+              212,
+              480,
+              248
+            ],
+            "timeout": 30
+          },
+          {
+            "action": "hold",
+            "keys": "Escape Home Down Return Home"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "expect",
+            "text": "E2E2"
+          },
+          {
+            "action": "hold",
+            "keys": "Home Down Down"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "expect",
+            "text": "Drive 2",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "expect",
+            "text": "DISK_A",
+            "region": [
+              135,
+              650,
+              460,
+              686
+            ]
+          },
+          {
+            "action": "ensure_menu",
+            "text": "XM8 Ver",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "expect",
+            "text": "RA HARD",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "Home Down"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "expect",
+            "text": "Drive 2",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "Home Down"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "expect",
+            "text": "DISK_B",
+            "region": [
+              135,
+              650,
+              460,
+              686
+            ]
+          },
+          {
+            "action": "expect",
+            "text": "DISK_A",
+            "region": [
+              500,
+              650,
+              835,
+              686
+            ]
+          },
+          {
+            "action": "ensure_menu",
+            "text": "XM8 Ver",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "expect",
+            "text": "RA HARD",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "Home Down Return Home"
+          },
+          {
+            "action": "wait",
+            "seconds": 1
+          },
+          {
+            "action": "hold",
+            "keys": "Return"
+          },
+          {
+            "action": "expect",
+            "text": "DISK_A",
+            "region": [
+              135,
+              650,
+              460,
+              686
+            ]
+          },
+          {
+            "action": "ensure_menu",
+            "text": "XM8 Ver",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "expect",
+            "text": "RA HARD",
+            "region": [
+              430,
+              85,
+              900,
+              118
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "End Up Up Up Up Return Home"
+          },
+          {
+            "action": "expect",
+            "text": "RA: Ys",
+            "region": [
+              285,
+              212,
+              480,
+              248
+            ]
+          }
+        ]
+      },
+      "steps": [
+        {
+          "action": "network",
+          "state": "down"
+        },
+        {
+          "action": "expect",
+          "text": "RA: disconnected",
+          "region": [
+            285,
+            212,
+            900,
+            248
+          ],
+          "timeout": 30
+        },
+        {
+          "action": "hold",
+          "keys": "Escape Home Return Home Down Down"
+        },
+        {
+          "action": "wait",
+          "seconds": 1
+        },
+        {
+          "action": "hold",
+          "keys": "Return"
+        },
+        {
+          "action": "expect",
+          "text": "USER_DISK",
+          "region": [
+            500,
+            650,
+            835,
+            686
+          ]
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver",
+          "region": [
+            430,
+            85,
+            900,
+            118
+          ]
+        },
+        {
+          "action": "expect",
+          "text": "RA OFFLINE",
+          "region": [
+            430,
+            85,
+            900,
+            118
+          ]
+        },
+        {
+          "action": "network",
+          "state": "up"
+        },
+        {
+          "action": "expect",
+          "text": "RA OFFLINE",
+          "region": [
+            430,
+            85,
+            900,
+            118
+          ]
+        },
+        {
+          "action": "hold",
+          "keys": "Home Return Home"
+        },
+        {
+          "action": "wait",
+          "seconds": 1
+        },
+        {
+          "action": "hold",
+          "keys": "Return"
+        },
+        {
+          "action": "expect",
+          "text": "DISK_A",
+          "region": [
+            500,
+            650,
+            835,
+            686
+          ]
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver",
+          "region": [
+            430,
+            85,
+            900,
+            118
+          ]
+        },
+        {
+          "action": "hold",
+          "keys": "End Up"
+        },
+        {
+          "action": "wait",
+          "seconds": 1
+        },
+        {
+          "action": "hold",
+          "keys": "Return"
+        },
+        {
+          "action": "expect",
+          "text": "Reset",
+          "region": [
+            430,
+            85,
+            900,
+            118
+          ]
+        },
+        {
+          "action": "hold",
+          "keys": "Home"
+        },
+        {
+          "action": "wait",
+          "seconds": 1
+        },
+        {
+          "action": "hold",
+          "keys": "Return"
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver",
+          "region": [
+            430,
+            85,
+            900,
+            118
+          ]
+        },
+        {
+          "action": "hold",
+          "keys": "End Up Up Up Up Return Home"
+        },
+        {
+          "action": "observe_ra",
+          "phase": "before_identification"
+        },
+        {
+          "action": "expect",
+          "text": "RA: Ys",
+          "region": [
+            285,
+            212,
+            480,
+            248
+          ],
+          "timeout": 45
+        },
+        {
+          "action": "observe_ra",
+          "phase": "after_identification"
+        },
+        {
+          "action": "expect",
+          "text": "Logout"
+        }
+      ],
+      "calibrated": false,
+      "derived": "derived 2026-11-15 from calibrated steps of this profile; first run is its calibration check"
     }
   }
 }

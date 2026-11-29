@@ -525,10 +525,13 @@ bool RaPlatformCredentialsStore::Save(const RaCredentials& credentials,
 	if (!ValidateCredentials(credentials, error)) {
 		return false;
 	}
+	std::string stored_username;
+	const bool same_account = ReadUsernameHint(UsernameHintPath(),
+		&stored_username, nullptr) && stored_username == credentials.username;
 	if (!SavePlatformToken(credentials.username, credentials.token, error)) {
 		return false;
 	}
-	if (!WriteUsernameHint(UsernameHintPath(), credentials.username, error)) {
+	if (!same_account && !WriteUsernameHint(UsernameHintPath(), credentials.username, error)) {
 		std::string ignored_error;
 		DeletePlatformToken(credentials.username, &ignored_error);
 		return false;
