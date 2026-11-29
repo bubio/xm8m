@@ -56,15 +56,17 @@ def adb_tool(profile):
     return str(configured)
 
 
-def execute(argv, timeout=120, input_text=None, discard_output=False):
+def execute(argv, timeout=120, input_text=None, discard_output=False, capture_error=False):
     try:
         output = {"stdout":subprocess.DEVNULL, "stderr":subprocess.DEVNULL} if discard_output else {"capture_output":True}
         result = subprocess.run([str(a) for a in argv], text=True, input=input_text, timeout=timeout, **output)
     except subprocess.TimeoutExpired as error:
         raise Failure(f"{Path(str(argv[0])).name} timed out") from error
     if result.returncode:
-        # Commands/output can contain private paths. Keep only the executable and code.
-        raise Failure(f"{Path(str(argv[0])).name} failed (exit {result.returncode})")
+        error = Failure(f"{Path(str(argv[0])).name} failed (exit {result.returncode})")
+        if capture_error and result.stderr:
+            error.detail = result.stderr.strip()[-2000:]
+        raise error
     return result.stdout or ""
 
 
@@ -93,10 +95,20 @@ class Vmpal:
             raise Pending("ADB inventory unavailable; single VM/AVD verification was not bypassed") from error
 
     def cli(self, *args, timeout=120):
+        command = args[0]
+        # Power commands only. Guest exec, UI and tool replies can contain private data.
+        capture_error = command in ("start", "stop")
         try:
-            return execute([self.tool, "--cli", *args], timeout)
+            return execute([self.tool, "--cli", *args], timeout, capture_error=capture_error)
         except Failure as error:
-            raise Failure(f"VMPal {args[0]} failed during {self.phase}") from error
+            detail = getattr(error, "detail", "")
+            if detail:
+                try:
+                    with (self.directory / "vmpal-failure.txt").open("a", encoding="utf-8") as stream:
+                        stream.write(f"[{self.phase}] {command}: {detail}\n")
+                except OSError:
+                    pass
+            raise Failure(f"VMPal {command} failed during {self.phase}") from error
 
     def rpc(self, name, args):
         value = json.loads(self.cli("tool", name, json.dumps(args)))

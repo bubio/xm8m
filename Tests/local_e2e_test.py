@@ -225,6 +225,28 @@ class LocalE2ETest(unittest.TestCase):
         return run(self.profile, "ubuntu", "basic", self.artifact, self.root / "runs",
                    backend_factory=lambda *_: self.backend, **kw)
 
+    def test_vmpal_records_only_power_command_stderr(self):
+        adapter = Vmpal(self.profile, self.root)
+        adapter.phase = "boot"
+        log = self.root / "vmpal-failure.txt"
+
+        for command in ("exec", "ui", "tool", "cp"):
+            with self.subTest(command=command), patch(
+                    "xm8_e2e.backends.subprocess.run",
+                    return_value=subprocess.CompletedProcess([], 1, "private stdout", "private stderr")):
+                with self.assertRaisesRegex(Failure, f"VMPal {command} failed during boot"):
+                    adapter.cli(command, "vm")
+                self.assertFalse(log.exists())
+
+        for command in ("start", "stop"):
+            with self.subTest(command=command), patch(
+                    "xm8_e2e.backends.subprocess.run",
+                    return_value=subprocess.CompletedProcess([], 1, "private stdout", "VMPal is busy\n")):
+                with self.assertRaisesRegex(Failure, f"^VMPal {command} failed during boot$"):
+                    adapter.cli(command, "vm")
+        self.assertEqual(log.read_text(encoding="utf-8"),
+                         "[boot] start: VMPal is busy\n[boot] stop: VMPal is busy\n")
+
     def test_keyboard_folder_navigation_requires_exact_directory_heading(self):
         step = {"action":"hold", "keys":"Home Return", "text":"/test/", "when_exact_line":True}
         engine = Engine(self.backend, self.profile, self.root)
