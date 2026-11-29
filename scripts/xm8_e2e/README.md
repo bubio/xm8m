@@ -25,6 +25,8 @@ python3 scripts/e2e.py run --target ubuntu --suite ra-network
 ケースのFAILは、後始末がPENDINGやキャンセルになってもFAILのまま集計する。
 操作中の例外と後始末の結果は別々に記録し、後始末自体の失敗も実行全体をFAILにする。
 `artifacts/local-e2e/config.json` を個人設定とし、`runs/` にJSON・Markdown・画面証跡を保存する。
+VMPalの`start`・`stop`が非ゼロの終了コードを返し、標準エラー出力がある場合は、末尾の最大2,000文字を
+ローカルのrunディレクトリの`vmpal-failure.txt`に追記する。標準出力やゲスト内操作の出力はこのファイルに含めない。
 このディレクトリ全体はGit除外。認証情報・BIOS・媒体・VMディスクをレポートへ含めない。
 実績解除・実サーバーのoutbox受入を行ったことにはならない。
 
