@@ -459,7 +459,8 @@ private:
 	void SetFailed(int result, const std::string& message);
 	void DisableGameSession(int result, const std::string& message);
 	void DeleteCredentialsForRejectedToken();
-	void AdoptReissuedToken(const RaCredentials& current);
+	bool SaveReissuedToken(const RaCredentials& current);
+	bool token_save_pending_ = false;
 	void AbortLoginInProgress();
 	void AbortLeaderboardEntriesInProgress();
 	void AbortMediaChangeInProgress();

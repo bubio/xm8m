@@ -57,7 +57,12 @@ inline bool VerifyRaPendingUnlockMac(const std::string& api_token,
 	const RaPendingUnlockRecord& record)
 {
 	const std::string expected = ComputeRaPendingUnlockMac(api_token, record);
-	return !expected.empty() && RaConstantTimeEquals(expected, record.mac);
+	if (expected.empty()) return false;
+	if (record.mac.size() == 129 && record.mac[64] == ':') {
+		return RaConstantTimeEquals(expected, record.mac.substr(0, 64)) ||
+			RaConstantTimeEquals(expected, record.mac.substr(65));
+	}
+	return RaConstantTimeEquals(expected, record.mac);
 }
 
 class RaPendingUnlockStore {

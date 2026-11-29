@@ -2940,7 +2940,9 @@ bool RaLibrary::UpdatePendingUnlockMac(int64_t record_id,
 	const std::string& mac, std::string *error)
 {
 	sqlite3_stmt *stmt = nullptr;
-	if (record_id <= 0 || !IsPendingUnlockMac(mac) ||
+	const bool staged_rotation = mac.size() == 129 && mac[64] == ':' &&
+		IsPendingUnlockMac(mac.substr(0, 64)) && IsPendingUnlockMac(mac.substr(65));
+	if (record_id <= 0 || (!IsPendingUnlockMac(mac) && !staged_rotation) ||
 		!Prepare(db_, "UPDATE pending_unlocks SET mac=? WHERE id=?",
 		&stmt, error)) {
 		if (error != nullptr && error->empty()) {

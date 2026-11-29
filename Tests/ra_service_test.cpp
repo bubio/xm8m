@@ -224,6 +224,7 @@ public:
 	bool UpdatePendingUnlockMac(int64_t id, const std::string& mac,
 		std::string *) override
 	{
+		if (id == fail_mac_update_id) return false;
 		for (auto& item : records) if (item.id == id) {
 			item.mac = mac;
 			return true;
@@ -273,6 +274,7 @@ public:
 
 	std::vector<Xm8Ra::RaPendingUnlockRecord> records;
 	int64_t next_id = 1;
+	int64_t fail_mac_update_id = 0;
 	bool fail_count = false;
 	bool fail_list = false;
 	bool fail_enqueue = false;
@@ -691,6 +693,9 @@ void TestPendingUnlockIntegrity(const std::string& base)
 			nullptr, nullptr);
 		record.achievement_id = 602;
 		pending_unlocks.EnqueuePendingUnlock(record, nullptr, nullptr);
+		record.achievement_id = 603;
+		pending_unlocks.EnqueuePendingUnlock(Signed(record, "old-token"),
+			nullptr, nullptr);
 
 		auto fake_http = MakeFakeHttp();
 		Xm8Ra::FakeRaHttpClient *fake_http_raw = fake_http.get();
@@ -703,38 +708,51 @@ void TestPendingUnlockIntegrity(const std::string& base)
 		Xm8Ra::RaService service(std::move(options));
 		Check(service.BeginLoginWithSavedToken(&error),
 			"begin login with the token which will be rejected");
+		pending_unlocks.fail_count = true;
 		fake_http_raw->Complete(MakeJsonResponse(service.LastIssuedRequestId(),
 			std::string("{\"Success\":false,\"Error\":\"Rejected\",\"Code\":\"") +
 			code + "\"}"));
 		service.DrainHttp();
 		Xm8Ra::RaCredentials kept;
+		pending_unlocks.fail_count = false;
 		Check(service.LoginSnapshot().state == Xm8Ra::RaLoginState::Failed &&
 			!service.LoginSnapshot().credentials_deleted &&
 			credentials.Load(&kept, &error) && kept.token == "old-token",
 			"a rejected token is kept while it still signs retained unlocks");
-		Check(pending_unlocks.records.size() == 2 &&
+		Check(pending_unlocks.records.size() == 3 &&
 			pending_unlocks.records[0].status ==
 				Xm8Ra::RaPendingUnlockStatus::Pending,
 			"a rejected login leaves the outbox untouched");
 
 		Check(service.BeginLoginWithPassword(account, "secret", &error),
 			"log in again after the token was rejected");
+		pending_unlocks.fail_mac_update_id = pending_unlocks.records[2].id;
+		const auto requests_before_login_response = fake_http_raw->SentRequests().size();
 		fake_http_raw->Complete(MakeJsonResponse(service.LastIssuedRequestId(),
 			"{\"Success\":true,\"User\":\"" + account + "\","
 			"\"Token\":\"new-token\",\"Score\":1,\"SoftcoreScore\":2,"
 			"\"Messages\":0}"));
 		service.DrainHttp();
+		Check(credentials.Load(&kept, &error) && kept.token == "old-token" &&
+			service.UnlockSyncSnapshot().state == Xm8Ra::RaUnlockSyncState::None &&
+			fake_http_raw->SentRequests().size() == requests_before_login_response &&
+			std::all_of(pending_unlocks.records.begin(), pending_unlocks.records.end(),
+				[](const auto& row) { return row.status == Xm8Ra::RaPendingUnlockStatus::Pending; }) &&
+			Xm8Ra::VerifyRaPendingUnlockMac("old-token", pending_unlocks.records[0]) &&
+			Xm8Ra::VerifyRaPendingUnlockMac("old-token", pending_unlocks.records[2]),
+			"a partial MAC update preserves the old credential and signed records");
+		pending_unlocks.fail_mac_update_id = 0;
+		Check(service.BeginPendingUnlockSync(&error), "retry the token update after the DB recovers");
 		Check(credentials.Load(&kept, &error) && kept.token == "new-token",
 			"the reissued token replaces the rejected one");
-		Check(pending_unlocks.records.size() == 2 &&
+		Check(pending_unlocks.records.size() == 3 &&
 			Xm8Ra::VerifyRaPendingUnlockMac("new-token",
 				pending_unlocks.records[0]) &&
-			!Xm8Ra::VerifyRaPendingUnlockMac("old-token",
-				pending_unlocks.records[0]),
+			Xm8Ra::VerifyRaPendingUnlockMac("new-token", pending_unlocks.records[2]),
 			"a record signed with the old token is signed with the new one");
 		Check(service.UnlockSyncSnapshot().state ==
 			Xm8Ra::RaUnlockSyncState::Pending &&
-			service.UnlockSyncSnapshot().remaining == 1 &&
+			service.UnlockSyncSnapshot().remaining == 2 &&
 			service.UnlockSyncSnapshot().held == 1 &&
 			fake_http_raw->SentRequests().back().post_data.find("a=601") !=
 				std::string::npos &&
@@ -747,6 +765,11 @@ void TestPendingUnlockIntegrity(const std::string& base)
 			"a record which never verified is not adopted by the reissue");
 		fake_http_raw->Complete(MakeJsonResponse(service.LastIssuedRequestId(),
 			"{\"Success\":true,\"AchievementID\":601}"));
+		service.DrainHttp();
+		Check(fake_http_raw->SentRequests().back().post_data.find("a=603") !=
+			std::string::npos, "the second signed record is also retried");
+		fake_http_raw->Complete(MakeJsonResponse(service.LastIssuedRequestId(),
+			"{\"Success\":true,\"AchievementID\":603}"));
 		service.DrainHttp();
 		Check(service.UnlockSyncSnapshot().state ==
 			Xm8Ra::RaUnlockSyncState::Succeeded &&

@@ -535,6 +535,22 @@ bool RaService::BeginPendingUnlockSync(std::string *error)
 		if (error != nullptr) *error = unlock_sync_.message;
 		return false;
 	}
+	if (token_save_pending_) {
+		const rc_client_user_t *user = rc_client_get_user_info(client_);
+		if (user == nullptr || user->token == nullptr) {
+			if (error != nullptr) *error = "RA token is unavailable for unlock sync";
+			return false;
+		}
+		RaCredentials current{login_.username, user->token};
+		token_save_pending_ = !SaveReissuedToken(current);
+		credentials_->ClearSecret(&current);
+		if (token_save_pending_) {
+			// Leave the sync retryable. Do not classify the old records as Held.
+			unlock_sync_.message = "RA outbox token update could not be saved";
+			if (error != nullptr) *error = unlock_sync_.message;
+			return false;
+		}
+	}
 	std::string collect_error;
 	if (!CollectSendablePendingUnlocks(&pending_unlock_sync_records_,
 		&unlock_sync_.held, &collect_error)) {
@@ -2009,11 +2025,12 @@ void RaService::HandleLoginCallback(int result, const char *error_message)
 	credentials.username = user->username;
 	credentials.token = user->token;
 	std::string ignored_error;
+	token_save_pending_ = credentials_ != nullptr &&
+		login_kind_ == LoginKind::Password && pending_unlock_store_ != nullptr;
 	if (credentials_ != nullptr) {
-		if (login_kind_ == LoginKind::Password) {
-			AdoptReissuedToken(credentials);
+		if (!token_save_pending_) {
+			credentials_->Save(credentials, &ignored_error);
 		}
-		credentials_->Save(credentials, &ignored_error);
 		credentials_->ClearSecret(&credentials);
 	}
 	BeginPendingUnlockSync(&ignored_error);
@@ -2358,51 +2375,50 @@ void RaService::DeleteCredentialsForRejectedToken()
 		return;
 	}
 	// Retained unlocks are signed with the token which was just rejected.
-	// Keep it until the account logs in again, so that AdoptReissuedToken can
-	// sign them with the new token. A rejected token is of no other use.
+	// Keep it until the account logs in again so the retained unlocks can
+	// be signed with the new token.
 	size_t retained = 0;
-	if (pending_unlock_store_ != nullptr && !login_.username.empty() &&
-		pending_unlock_store_->CountPendingUnlocks(login_.username,
-			&retained, &ignored_error) && retained != 0) {
+	if (pending_unlock_store_ != nullptr &&
+		(login_.username.empty() ||
+		 !pending_unlock_store_->CountPendingUnlocks(login_.username,
+			 &retained, &ignored_error) || retained != 0)) {
 		return;
 	}
-	credentials_->Delete(&ignored_error);
-	login_.credentials_deleted = true;
+	login_.credentials_deleted = credentials_->Delete(&ignored_error);
 }
 
-// The server issues a new API token when the old one expires or the password
-// changes. Called after a password login and before the new token replaces
-// the stored one: records which verify with the stored token are signed with
-// the new token. Records which verify with neither stay as they are and are
-// set aside by the next sync.
-void RaService::AdoptReissuedToken(const RaCredentials& current)
+// Stage the new MAC alongside the old one before replacing the stored token.
+// A partial DB write, credential save failure, or restart can leave either
+// token in storage. Each migrated row remains verifiable with either token.
+bool RaService::SaveReissuedToken(const RaCredentials& current)
 {
 	RaCredentials previous;
-	std::string ignored_error;
-	if (!credentials_->Load(&previous, &ignored_error)) {
-		return;
+	std::string error;
+	if (!credentials_->Load(&previous, &error)) {
+		return credentials_->Save(current, nullptr);
 	}
+	bool ready = true;
 	if (previous.username != current.username) {
-		// A token kept for another account would otherwise be orphaned in
-		// the OS credential store.
-		credentials_->Delete(&ignored_error);
+		// The credential store tracks one account.
+		credentials_->Delete(nullptr);
 	}
-	else if (previous.token != current.token &&
-		pending_unlock_store_ != nullptr) {
+	else if (previous.token != current.token) {
 		std::vector<RaPendingUnlockRecord> records;
-		if (pending_unlock_store_->ListPendingUnlocks(current.username,
-			&records, &ignored_error)) {
-			for (const RaPendingUnlockRecord& record : records) {
-				if (!VerifyRaPendingUnlockMac(previous.token, record)) {
-					continue;
-				}
-				pending_unlock_store_->UpdatePendingUnlockMac(record.id,
-					ComputeRaPendingUnlockMac(current.token, record),
-					&ignored_error);
+		ready = pending_unlock_store_->ListPendingUnlocks(current.username,
+			&records, nullptr);
+		for (const RaPendingUnlockRecord& record : records) {
+			if (!ready) break;
+			if (!VerifyRaPendingUnlockMac(previous.token, record) ||
+				VerifyRaPendingUnlockMac(current.token, record)) {
+				continue;
 			}
+			const std::string staged = ComputeRaPendingUnlockMac(previous.token, record) +
+				":" + ComputeRaPendingUnlockMac(current.token, record);
+			ready = pending_unlock_store_->UpdatePendingUnlockMac(record.id, staged, nullptr);
 		}
 	}
 	credentials_->ClearSecret(&previous);
+	return ready && credentials_->Save(current, nullptr);
 }
 
 void RaService::AbortLoginInProgress()

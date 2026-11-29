@@ -271,6 +271,14 @@ int main()
 		"a malformed MAC cannot replace a stored one");
 	const std::string reissued_mac =
 		Xm8Ra::ComputeRaPendingUnlockMac("reissued-token", pending);
+	Check(library.UpdatePendingUnlockMac(pending_id,
+		pending.mac + ":" + reissued_mac, &error) &&
+		library.ListPendingUnlocks(pending.account, &pending_records, &error) &&
+		pending_records.size() == 1 &&
+		Xm8Ra::VerifyRaPendingUnlockMac("outbox-token", pending_records[0]) &&
+		Xm8Ra::VerifyRaPendingUnlockMac("reissued-token", pending_records[0]) &&
+		!Xm8Ra::VerifyRaPendingUnlockMac("unrelated-token", pending_records[0]),
+		"a staged rotation remains verifiable with either token in SQLite");
 	Check(library.UpdatePendingUnlockMac(pending_id, reissued_mac, &error) &&
 		library.ListPendingUnlocks(pending.account, &pending_records, &error) &&
 		pending_records.size() == 1 &&
