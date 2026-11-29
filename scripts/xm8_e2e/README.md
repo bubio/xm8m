@@ -150,7 +150,10 @@ DISK_A・DISK_B・USER_DISKの3バンクを持つテスト用コピーを準備�
 LinuxのPIDとプロセス開始時刻を比較し、同じプロセスのままならFAIL。解除済みのOS保管庫だけを維持し、
 各ケースの`online_setup`で新しいオンラインsessionを用意する。RA DBやoutboxを巻き戻し・削除しない。
 明示的なdown/upの組、切断中の期待値、復帰後の期待値が欠けたレシピは保留。
-Drive 2の検証済みhash cacheはsession限定であり、基準snapshotから流用しない。
+媒体の規則は開発文書45に従う。RAが判定するのはDrive 1だけで、Drive 2の媒体と、Drive 1の
+同じゲームの別ディスクはsessionを保つ。Drive 1の未登録媒体はsessionを終了する。
+`network.cached-drive2`・`network.anchor`・`network.unverified`・`network.drive1-unregistered`が
+これを切断中に確認する。
 reset回数や内部active hashなど画面で観測できないチェックをこのレシピのPASSに含めない。
 
 `ra_observation`を設定したLinux VMでは、切断前と後始末後にRA表示とoutbox件数を記録する。
@@ -251,7 +254,7 @@ RA画面の記録はアカウント情報を除く校正済み領域と、期待
 
 `macos-ra-network-recipes.example.json`は通信分類6ケースの未校正例。
 RAオンラインと同じ専用VM・基準を使い、各ケースを新しいアプリプロセスとオンラインsessionから開始する。
-PIDと起動時刻で再起動を照合し、検証済みDrive 2のcacheを別ケースから流用しない。
+PIDと起動時刻で再起動を照合し、前のケースのsessionを持ち越さない。
 RA設定は通常のsetting/stateファイルとは別に保存されるため、基準のRA OFF・CasualをGUIで確認する。
 ケース間の再起動ではRA ON・Hardcore選択と認証を維持し、設定/stateだけを保護した基準へ戻す。
 
@@ -584,3 +587,30 @@ outbox受入は検証していない。
 安全確認とVM通常停止を確認した。記録は
 `artifacts/local-e2e/runs/20261113-161202-c242abb8/report.md`。
 未送信・保留は観測時点ですべて0件であり、実サーバーへの再送成功を意味しない。
+
+## 2026-11-15 媒体規則の改訂への追従
+
+開発文書45の改訂（判定はDrive 1だけ、RA mode切替で両Driveを取り出す）に合わせた。
+
+| ケース | 変更 |
+|---|---|
+| `network.anchor` | 切断中にDrive 1を同じゲームの別ディスクへ替えても`RA HARD`のまま（以前は`RA OFFLINE`を期待） |
+| `network.unverified` | 切断中にDrive 2へ未登録媒体を入れても`RA HARD`のまま（以前は`RA OFFLINE`を期待） |
+| `network.drive1-unregistered`（追加） | 切断中にDrive 1へ未登録媒体を入れると`RA OFFLINE`。復帰後もそのままで、Resetで再識別する |
+| `ra.media` | オンラインでDrive 2へ未登録媒体を入れてもsessionを保つ手順を追加 |
+| `ra.mode-switch`（追加） | 両Driveに媒体がある状態でRA modeをOFFにすると確認が出て、両Driveが空になる。分類の最後に置く |
+
+追加した2ケースと`ra.media`の追加手順は、同じprofileの既存手順から組み立てた。
+`derived`は手順を組み立てたことを示す印であり、校正済みを意味しない。新buildの実画面で
+操作と判定を確認するまで`calibrated:false`を保ち、公開例も未校正のまま配布する。
+
+配布物を差し替えるときの注意：
+
+- 個人設定は配布物と実行ファイルのSHA-256を固定している。別のbuildを試すときは、準備担当が
+  `artifact`・`artifact_sha256`・導入コマンド内の実行ファイルhashを差し替える。
+- 基準snapshotにアプリを入れてある環境（macOS、Fedora）は、導入コマンドが古いbuildを検査する
+  だけだと、新しい配布物を指定しても古いbuildを試験してしまう。導入コマンドでcandidateから
+  実行ファイルを入れ替える。
+- macOSはad-hoc署名のため、Keychainの項目がbuildごとの署名に結び付く。新しいbuildでRA分類を
+  実行するには、ユーザーがVM内でKeychainの許可（またはRAへの再ログイン）を行い、基準snapshotを
+  取り直す必要がある。それまでは`prepared:false`にして実行させない。

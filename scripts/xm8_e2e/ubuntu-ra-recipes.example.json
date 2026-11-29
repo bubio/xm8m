@@ -476,6 +476,38 @@
         },
         {
           "action": "hold",
+          "keys": "Home Down Return Home Down Down Return"
+        },
+        {
+          "action": "expect",
+          "text": "USER_DISK",
+          "region": [
+            65,
+            787,
+            430,
+            824
+          ]
+        },
+        {
+          "action": "expect",
+          "text": "DISK_A",
+          "region": [
+            500,
+            787,
+            850,
+            824
+          ]
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver"
+        },
+        {
+          "action": "expect",
+          "text": "RA SOFT"
+        },
+        {
+          "action": "hold",
           "keys": "Home Down Return End Return"
         },
         {
@@ -729,6 +761,148 @@
         {
           "action": "expect",
           "text": "RA HARD"
+        }
+      ]
+    },
+    "ra.mode-switch": {
+      "calibrated": false,
+      "derived": "derived 2026-11-15 from calibrated steps of this profile; first run is its calibration check",
+      "steps": [
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver"
+        },
+        {
+          "action": "expect",
+          "text": "RA HARD"
+        },
+        {
+          "action": "hold",
+          "keys": "Home Down Return"
+        },
+        {
+          "action": "expect",
+          "text": "(Open)"
+        },
+        {
+          "action": "hold",
+          "keys": "Home Return"
+        },
+        {
+          "action": "hold",
+          "keys": "Home Down Return",
+          "text": "/home/USER/xm8-e2e/ra-data/retro_pc_pi/xm8/",
+          "when_exact_line": true
+        },
+        {
+          "action": "expect",
+          "text": "E2E2"
+        },
+        {
+          "action": "click",
+          "text": "E2E2"
+        },
+        {
+          "action": "expect",
+          "text": "USER_DISK"
+        },
+        {
+          "action": "hold",
+          "keys": "Home Down Return"
+        },
+        {
+          "action": "expect",
+          "text": "DISK_B",
+          "region": [
+            65,
+            787,
+            430,
+            824
+          ]
+        },
+        {
+          "action": "expect",
+          "text": "DISK_A",
+          "region": [
+            500,
+            787,
+            850,
+            824
+          ]
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver"
+        },
+        {
+          "action": "expect",
+          "text": "RA HARD"
+        },
+        {
+          "action": "hold",
+          "keys": "End Up Up Up Up Return"
+        },
+        {
+          "action": "click",
+          "text": "RA mode"
+        },
+        {
+          "action": "expect",
+          "text": "Disable RA Mode"
+        },
+        {
+          "action": "click",
+          "text": "Yes (Eject Disks and Reset)"
+        },
+        {
+          "action": "hold",
+          "keys": "Home"
+        },
+        {
+          "action": "expect",
+          "text": "RA: disabled"
+        },
+        {
+          "action": "hold",
+          "keys": "Escape Home"
+        },
+        {
+          "action": "expect",
+          "text": "RA OFF"
+        },
+        {
+          "action": "hold",
+          "keys": "Home Return"
+        },
+        {
+          "action": "expect",
+          "text": "(Open)"
+        },
+        {
+          "action": "expect",
+          "text": "(Eject)",
+          "absent": true
+        },
+        {
+          "action": "hold",
+          "keys": "Escape Home Down Return"
+        },
+        {
+          "action": "expect",
+          "text": "(Open)"
+        },
+        {
+          "action": "expect",
+          "text": "(Eject)",
+          "absent": true
+        },
+        {
+          "action": "hold",
+          "keys": "Escape"
+        },
+        {
+          "action": "expect",
+          "text": "RA OFF"
         }
       ]
     }

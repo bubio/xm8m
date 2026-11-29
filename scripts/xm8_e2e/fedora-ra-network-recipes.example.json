@@ -1955,6 +1955,250 @@
           ]
         }
       ]
+    },
+    "network.drive1-unregistered": {
+      "calibrated": false,
+      "online_setup": {
+        "calibrated": false,
+        "steps": [
+          {
+            "action": "ensure_menu",
+            "text": "XM8 Ver",
+            "region": [
+              350,
+              135,
+              950,
+              198
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "Home Return"
+          },
+          {
+            "action": "expect",
+            "text": "(Open)",
+            "region": [
+              160,
+              210,
+              800,
+              285
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "Home Return"
+          },
+          {
+            "action": "hold",
+            "keys": "Home Down Return"
+          },
+          {
+            "action": "expect",
+            "text": "E2E1"
+          },
+          {
+            "action": "hold",
+            "keys": "Home Down Return"
+          },
+          {
+            "action": "expect",
+            "text": "DISK_A"
+          },
+          {
+            "action": "hold",
+            "keys": "Escape"
+          },
+          {
+            "action": "expect",
+            "text": "RA HARD",
+            "timeout": 45,
+            "region": [
+              680,
+              135,
+              920,
+              198
+            ]
+          },
+          {
+            "action": "hold",
+            "keys": "End Up Up Up Up Return Home"
+          },
+          {
+            "action": "expect",
+            "text": "RA: Ys",
+            "region": [
+              160,
+              290,
+              600,
+              365
+            ],
+            "timeout": 45
+          }
+        ]
+      },
+      "steps": [
+        {
+          "action": "network",
+          "state": "down"
+        },
+        {
+          "action": "expect",
+          "text": "RA: disconnected",
+          "region": [
+            160,
+            290,
+            900,
+            365
+          ],
+          "timeout": 30
+        },
+        {
+          "action": "hold",
+          "keys": "Escape Home Return Home Down Down Return"
+        },
+        {
+          "action": "expect",
+          "text": "USER_DISK",
+          "region": [
+            500,
+            850,
+            850,
+            885
+          ]
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver",
+          "region": [
+            350,
+            135,
+            950,
+            198
+          ]
+        },
+        {
+          "action": "expect",
+          "text": "RA OFFLINE",
+          "region": [
+            680,
+            135,
+            950,
+            198
+          ]
+        },
+        {
+          "action": "network",
+          "state": "up"
+        },
+        {
+          "action": "expect",
+          "text": "RA OFFLINE",
+          "region": [
+            680,
+            135,
+            950,
+            198
+          ]
+        },
+        {
+          "action": "hold",
+          "keys": "Home Return Home Return"
+        },
+        {
+          "action": "expect",
+          "text": "DISK_A",
+          "region": [
+            500,
+            850,
+            850,
+            885
+          ]
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver",
+          "region": [
+            350,
+            135,
+            950,
+            198
+          ]
+        },
+        {
+          "action": "hold",
+          "keys": "End Up Return"
+        },
+        {
+          "action": "expect",
+          "text": "Yes (Reset)",
+          "region": [
+            160,
+            210,
+            800,
+            285
+          ]
+        },
+        {
+          "action": "hold",
+          "keys": "Home Return"
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver",
+          "region": [
+            350,
+            135,
+            950,
+            198
+          ]
+        },
+        {
+          "action": "expect",
+          "text": "RA HARD",
+          "region": [
+            680,
+            135,
+            920,
+            198
+          ],
+          "timeout": 45
+        },
+        {
+          "action": "hold",
+          "keys": "End Up Up Up Up Return Home"
+        },
+        {
+          "action": "expect",
+          "text": "RA: Ys",
+          "region": [
+            160,
+            290,
+            600,
+            365
+          ],
+          "timeout": 45
+        },
+        {
+          "action": "observe_ra",
+          "phase": "after_recovery"
+        },
+        {
+          "action": "hold",
+          "keys": "Escape"
+        },
+        {
+          "action": "expect",
+          "text": "RA HARD",
+          "region": [
+            680,
+            135,
+            920,
+            198
+          ]
+        }
+      ],
+      "derived": "derived 2026-11-15 from calibrated steps of this profile; first run is its calibration check"
     }
   },
   "ready": [

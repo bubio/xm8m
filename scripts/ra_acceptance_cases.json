@@ -86,6 +86,13 @@
       "setup": "オンライン。対応ゲームをDrive 1で起動し識別済み。別ファイルのセーブ用ディスクを用意する。",
       "actions": ["セーブ用ディスクをDrive 2へ入れる。", "両Driveを取り出し、Libraryから同じゲームをSTARTする。"],
       "checks": {"drive1_restored": true, "drive2_save_disk_restored": true, "identified_after_start": true, "reset_count": 1}
+    },
+    {
+      "id": "45-guest-network", "title": "VM・AVD内の通信断での媒体交換", "layer": "gui",
+      "modes": ["Hardcore"], "variants": ["guest-only"],
+      "setup": "専用VMまたは専用AVDだけで行う。対応ゲームをDrive 1で起動し識別済み。同じゲームの別ディスクとRA未登録の媒体を用意する。切るのはゲスト内の通信だけで、ホストの回線・firewall・hosts・VPNには触れない。",
+      "actions": ["ゲスト内の通信を切り、RA: disconnected を確認する。", "Drive 1を同じゲームの別ディスクへ、Drive 2を未登録媒体へ交換する。", "Drive 1を未登録媒体へ交換する。", "ゲスト内の通信を戻す。Drive 1を元のディスクへ戻し、通常Resetする。"],
+      "checks": {"disconnected_shown": true, "drive1_same_game_session_retained": true, "drive2_unregistered_session_retained": true, "drive1_unregistered_offline": true, "offline_kept_after_reconnect": true, "identified_after_reset": true, "guest_network_restored": true}
     }
   ]
 }

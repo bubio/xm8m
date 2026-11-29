@@ -568,6 +568,50 @@
         },
         {
           "action": "key",
+          "keys": "Home Down Return Home Down Down Return"
+        },
+        {
+          "action": "expect",
+          "text": "USER_DISK",
+          "region": [
+            135,
+            658,
+            460,
+            681
+          ]
+        },
+        {
+          "action": "expect",
+          "text": "DISK_A",
+          "region": [
+            500,
+            658,
+            835,
+            681
+          ]
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver",
+          "region": [
+            430,
+            85,
+            850,
+            118
+          ]
+        },
+        {
+          "action": "expect",
+          "text": "RA SOFT",
+          "region": [
+            680,
+            85,
+            805,
+            118
+          ]
+        },
+        {
+          "action": "key",
           "keys": "Home Down Return End Return"
         },
         {
@@ -965,6 +1009,172 @@
             805,
             118
           ]
+        }
+      ]
+    },
+    "ra.mode-switch": {
+      "calibrated": false,
+      "derived": "derived 2026-11-15 from calibrated steps of this profile; first run is its calibration check",
+      "steps": [
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver",
+          "region": [
+            430,
+            85,
+            850,
+            118
+          ]
+        },
+        {
+          "action": "expect",
+          "text": "RA HARD",
+          "region": [
+            680,
+            85,
+            805,
+            118
+          ]
+        },
+        {
+          "action": "key",
+          "keys": "Home Down Return"
+        },
+        {
+          "action": "expect",
+          "text": "(Open)"
+        },
+        {
+          "action": "key",
+          "keys": "Home Return"
+        },
+        {
+          "action": "expect",
+          "text": "E2E2"
+        },
+        {
+          "action": "key",
+          "keys": "Home Down Down Return"
+        },
+        {
+          "action": "expect",
+          "text": "USER_DISK"
+        },
+        {
+          "action": "key",
+          "keys": "Home Down Return"
+        },
+        {
+          "action": "expect",
+          "text": "DISK_B",
+          "region": [
+            135,
+            658,
+            460,
+            681
+          ]
+        },
+        {
+          "action": "expect",
+          "text": "DISK_A",
+          "region": [
+            500,
+            658,
+            835,
+            681
+          ]
+        },
+        {
+          "action": "ensure_menu",
+          "text": "XM8 Ver",
+          "region": [
+            430,
+            85,
+            850,
+            118
+          ]
+        },
+        {
+          "action": "expect",
+          "text": "RA HARD",
+          "region": [
+            680,
+            85,
+            805,
+            118
+          ]
+        },
+        {
+          "action": "key",
+          "keys": "End Up Up Up Up Return"
+        },
+        {
+          "action": "key",
+          "keys": "Home Down Down Down Return"
+        },
+        {
+          "action": "expect",
+          "text": "Disable RA Mode",
+          "region": [
+            420,
+            85,
+            860,
+            118
+          ]
+        },
+        {
+          "action": "key",
+          "keys": "Home Return"
+        },
+        {
+          "action": "key",
+          "keys": "Home"
+        },
+        {
+          "action": "expect",
+          "text": "RA: disabled"
+        },
+        {
+          "action": "key",
+          "keys": "Escape Home"
+        },
+        {
+          "action": "expect",
+          "text": "RA OFF"
+        },
+        {
+          "action": "key",
+          "keys": "Home Return"
+        },
+        {
+          "action": "expect",
+          "text": "(Open)"
+        },
+        {
+          "action": "expect",
+          "text": "(Eject)",
+          "absent": true
+        },
+        {
+          "action": "key",
+          "keys": "Escape Home Down Return"
+        },
+        {
+          "action": "expect",
+          "text": "(Open)"
+        },
+        {
+          "action": "expect",
+          "text": "(Eject)",
+          "absent": true
+        },
+        {
+          "action": "key",
+          "keys": "Escape"
+        },
+        {
+          "action": "expect",
+          "text": "RA OFF"
         }
       ]
     }
