@@ -248,6 +248,7 @@ public:
 	bool ConfirmDiscardRecovery(std::string *error) override;
 
 private:
+	class Transaction;
 	bool Exec(const char *sql, std::string *error);
 	bool SetupDatabase(std::string *error);
 	bool CheckIntegrity(std::string *error);

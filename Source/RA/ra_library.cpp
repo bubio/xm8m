@@ -291,6 +291,35 @@ bool RaLibrary::Exec(const char *sql, std::string *error)
 	return true;
 }
 
+class RaLibrary::Transaction {
+public:
+	Transaction(RaLibrary& library, std::string *error) :
+		library_(library), active_(library.Exec("BEGIN IMMEDIATE", error))
+	{
+	}
+
+	Transaction(const Transaction&) = delete;
+	Transaction& operator=(const Transaction&) = delete;
+
+	~Transaction()
+	{
+		if (active_) library_.Exec("ROLLBACK", nullptr);
+	}
+
+	explicit operator bool() const { return active_; }
+
+	bool Commit(std::string *error)
+	{
+		if (!library_.Exec("COMMIT", error)) return false;
+		active_ = false;
+		return true;
+	}
+
+private:
+	RaLibrary& library_;
+	bool active_;
+};
+
 bool RaLibrary::SetupDatabase(std::string *error)
 {
 	return Exec("PRAGMA foreign_keys = ON", error) &&
@@ -332,7 +361,6 @@ bool RaLibrary::CheckIntegrity(std::string *error)
 bool RaLibrary::InitializeSchema(std::string *error)
 {
 	const char *schema =
-		"BEGIN IMMEDIATE;"
 		"CREATE TABLE IF NOT EXISTS schema_meta ("
 		" singleton INTEGER PRIMARY KEY CHECK(singleton = 1),"
 		" schema_version INTEGER NOT NULL,"
@@ -483,14 +511,14 @@ bool RaLibrary::InitializeSchema(std::string *error)
 		"CREATE INDEX IF NOT EXISTS games_last_played ON games(last_played_at DESC);"
 		"CREATE INDEX IF NOT EXISTS media_game_order ON media(game_id, ordinal);";
 
-	if (!Exec(schema, error)) {
+	Transaction transaction(*this, error);
+	if (!transaction || !Exec(schema, error)) {
 		return false;
 	}
 
 	sqlite3_stmt *stmt = nullptr;
 	if (!Prepare(db_, "SELECT schema_version FROM schema_meta WHERE singleton = 1",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	const int step = sqlite3_step(stmt);
@@ -508,7 +536,6 @@ bool RaLibrary::InitializeSchema(std::string *error)
 				"UPDATE schema_meta SET schema_version = 2, migrated_at ="
 				" strftime('%s','now') WHERE singleton = 1;";
 			if (!Exec(migration, error)) {
-				Exec("ROLLBACK", nullptr);
 				return false;
 			}
 		}
@@ -529,7 +556,6 @@ bool RaLibrary::InitializeSchema(std::string *error)
 				"UPDATE schema_meta SET schema_version = 4, migrated_at ="
 				" strftime('%s','now') WHERE singleton = 1;";
 			if (!Exec(migration, error)) {
-				Exec("ROLLBACK", nullptr);
 				return false;
 			}
 		}
@@ -540,7 +566,6 @@ bool RaLibrary::InitializeSchema(std::string *error)
 				"UPDATE schema_meta SET schema_version = 4, migrated_at ="
 				" strftime('%s','now') WHERE singleton = 1;";
 			if (!Exec(migration, error)) {
-				Exec("ROLLBACK", nullptr);
 				return false;
 			}
 		}
@@ -548,7 +573,6 @@ bool RaLibrary::InitializeSchema(std::string *error)
 			if (error != nullptr) {
 				*error = "unsupported RA library schema version";
 			}
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 	}
@@ -559,7 +583,6 @@ bool RaLibrary::InitializeSchema(std::string *error)
 			"INSERT INTO schema_meta(singleton, schema_version, created_at, migrated_at)"
 			" VALUES(1, ?, ?, ?)",
 			&stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 		const int64_t now = NowUnixTime();
@@ -567,7 +590,6 @@ bool RaLibrary::InitializeSchema(std::string *error)
 		sqlite3_bind_int64(stmt, 2, now);
 		sqlite3_bind_int64(stmt, 3, now);
 		if (!StepDone(db_, stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 	}
@@ -576,7 +598,6 @@ bool RaLibrary::InitializeSchema(std::string *error)
 			*error = sqlite3_errmsg(db_);
 		}
 		sqlite3_finalize(stmt);
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 
@@ -587,7 +608,6 @@ bool RaLibrary::InitializeSchema(std::string *error)
 	stmt = nullptr;
 	if (!Prepare(db_, "SELECT COUNT(*) FROM pragma_table_info('pending_unlocks')"
 		" WHERE name = 'mac'", &stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	const bool has_mac = sqlite3_step(stmt) == SQLITE_ROW &&
@@ -595,11 +615,10 @@ bool RaLibrary::InitializeSchema(std::string *error)
 	sqlite3_finalize(stmt);
 	if (!has_mac && !Exec("ALTER TABLE pending_unlocks ADD COLUMN mac TEXT"
 		" NOT NULL DEFAULT ''", error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 
-	return Exec("COMMIT", error);
+	return transaction.Commit(error);
 }
 
 bool RaLibrary::EnsureSettingsRow(std::string *error)
@@ -1095,29 +1114,24 @@ bool RaLibrary::SaveLaunchProfile(const LaunchProfile& profile,
 		return false;
 	}
 
-	if (!Exec("BEGIN IMMEDIATE", error)) {
-		return false;
-	}
+	Transaction transaction(*this, error);
+	if (!transaction) return false;
 
 	sqlite3_stmt *stmt = nullptr;
 	if (!Prepare(db_, "DELETE FROM launch_profiles WHERE game_id = ?",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_bind_int64(stmt, 1, profile.game_id);
 	if (!StepDone(db_, stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	if (!Prepare(db_, "DELETE FROM launch_companions WHERE game_id = ?",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_bind_int64(stmt, 1, profile.game_id);
 	if (!StepDone(db_, stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 
@@ -1132,7 +1146,6 @@ bool RaLibrary::SaveLaunchProfile(const LaunchProfile& profile,
 		if (drive == 1 && !slot.is_ra_anchor) {
 			if (!Prepare(db_, "SELECT game_id FROM media WHERE md5 = ?",
 				&stmt, error)) {
-				Exec("ROLLBACK", nullptr);
 				return false;
 			}
 			sqlite3_bind_text(stmt, 1, slot.media_md5.c_str(), -1,
@@ -1144,7 +1157,6 @@ bool RaLibrary::SaveLaunchProfile(const LaunchProfile& profile,
 						sqlite3_errmsg(db_);
 				}
 				sqlite3_finalize(stmt);
-				Exec("ROLLBACK", nullptr);
 				return false;
 			}
 			companion = sqlite3_column_type(stmt, 0) == SQLITE_NULL ||
@@ -1154,7 +1166,6 @@ bool RaLibrary::SaveLaunchProfile(const LaunchProfile& profile,
 		if (companion) {
 			if (!Prepare(db_, "INSERT INTO launch_companions(game_id,"
 				" media_md5, bank_index) VALUES(?, ?, ?)", &stmt, error)) {
-				Exec("ROLLBACK", nullptr);
 				return false;
 			}
 			sqlite3_bind_int64(stmt, 1, profile.game_id);
@@ -1162,7 +1173,6 @@ bool RaLibrary::SaveLaunchProfile(const LaunchProfile& profile,
 				SQLITE_TRANSIENT);
 			sqlite3_bind_int(stmt, 3, slot.bank_index);
 			if (!StepDone(db_, stmt, error)) {
-				Exec("ROLLBACK", nullptr);
 				return false;
 			}
 			continue;
@@ -1171,7 +1181,6 @@ bool RaLibrary::SaveLaunchProfile(const LaunchProfile& profile,
 			"INSERT INTO launch_profiles(game_id, drive, media_md5,"
 			" bank_index, is_ra_anchor) VALUES(?, ?, ?, ?, ?)",
 			&stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 		sqlite3_bind_int64(stmt, 1, profile.game_id);
@@ -1181,7 +1190,6 @@ bool RaLibrary::SaveLaunchProfile(const LaunchProfile& profile,
 		sqlite3_bind_int(stmt, 4, slot.bank_index);
 		sqlite3_bind_int(stmt, 5, slot.is_ra_anchor ? 1 : 0);
 		if (!StepDone(db_, stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 	}
@@ -1190,7 +1198,6 @@ bool RaLibrary::SaveLaunchProfile(const LaunchProfile& profile,
 		"SELECT COUNT(*) FROM launch_profiles"
 		" WHERE game_id = ? AND is_ra_anchor = 1",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_bind_int64(stmt, 1, profile.game_id);
@@ -1201,12 +1208,11 @@ bool RaLibrary::SaveLaunchProfile(const LaunchProfile& profile,
 				sqlite3_errmsg(db_);
 		}
 		sqlite3_finalize(stmt);
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_finalize(stmt);
 
-	return Exec("COMMIT", error);
+	return transaction.Commit(error);
 }
 
 bool RaLibrary::LoadGameIdentification(int64_t game_id,
@@ -1404,22 +1410,17 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 		}
 		return false;
 	}
-	if (!Exec("BEGIN IMMEDIATE", error)) {
-		return false;
-	}
-	auto rollback = [&]() {
-		Exec("ROLLBACK", nullptr);
-		return false;
-	};
+	Transaction transaction(*this, error);
+	if (!transaction) return false;
 	RaGameConflictInfo locked_conflict;
 	if (!InspectGameConflict(game_id, &locked_conflict, error)) {
-		return rollback();
+		return false;
 	}
 	if (locked_conflict.kind != conflict.kind ||
 		(locked_conflict.kind != RaGameConflictKind::Merge &&
 		 locked_conflict.kind != RaGameConflictKind::Split)) {
 		if (error != nullptr) *error = "media conflict changed before resolution";
-		return rollback();
+		return false;
 	}
 	conflict = locked_conflict;
 	sqlite3_stmt *stmt = nullptr;
@@ -1439,7 +1440,7 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 			" AND MAX(mb.identification_state) = 1"
 			" ORDER BY m.game_id",
 			&stmt, error)) {
-			return rollback();
+			return false;
 		}
 		sqlite3_bind_int64(stmt, 1, conflict.primary_ra_game_id);
 		while (true) {
@@ -1448,39 +1449,39 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 			if (rc != SQLITE_ROW) {
 				if (error != nullptr) *error = sqlite3_errmsg(db_);
 				sqlite3_finalize(stmt);
-				return rollback();
+				return false;
 			}
 			game_ids.push_back(sqlite3_column_int64(stmt, 0));
 		}
 		sqlite3_finalize(stmt);
 		if (game_ids.size() < 2) {
 			if (error != nullptr) *error = "merge conflict changed before resolution";
-			return rollback();
+			return false;
 		}
 		const int64_t target = game_ids.front();
 		int next_ordinal = 0;
 		if (!Prepare(db_,
 			"SELECT COALESCE(MAX(ordinal), -1) + 1 FROM media WHERE game_id = ?",
-			&stmt, error)) return rollback();
+			&stmt, error)) return false;
 		sqlite3_bind_int64(stmt, 1, target);
 		if (sqlite3_step(stmt) != SQLITE_ROW) {
 			if (error != nullptr) *error = sqlite3_errmsg(db_);
 			sqlite3_finalize(stmt);
-			return rollback();
+			return false;
 		}
 		next_ordinal = sqlite3_column_int(stmt, 0);
 		sqlite3_finalize(stmt);
 		for (size_t index = 1; index < game_ids.size(); ++index) {
 			const int64_t source = game_ids[index];
 			if (!Prepare(db_, "DELETE FROM launch_profiles WHERE game_id = ?",
-				&stmt, error)) return rollback();
+				&stmt, error)) return false;
 			sqlite3_bind_int64(stmt, 1, source);
-			if (!StepDone(db_, stmt, error)) return rollback();
+			if (!StepDone(db_, stmt, error)) return false;
 
 			std::vector<std::string> media;
 			if (!Prepare(db_,
 				"SELECT md5 FROM media WHERE game_id = ? ORDER BY ordinal, md5",
-				&stmt, error)) return rollback();
+				&stmt, error)) return false;
 			sqlite3_bind_int64(stmt, 1, source);
 			while (true) {
 				const int rc = sqlite3_step(stmt);
@@ -1488,7 +1489,7 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 				if (rc != SQLITE_ROW) {
 					if (error != nullptr) *error = sqlite3_errmsg(db_);
 					sqlite3_finalize(stmt);
-					return rollback();
+					return false;
 				}
 				media.push_back(ColumnText(stmt, 0));
 			}
@@ -1497,37 +1498,37 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 				if (!Prepare(db_,
 					"UPDATE media SET game_id = ?, ordinal = ?"
 					" WHERE md5 = ? AND game_id = ?", &stmt, error)) {
-					return rollback();
+					return false;
 				}
 				sqlite3_bind_int64(stmt, 1, target);
 				sqlite3_bind_int(stmt, 2, next_ordinal++);
 				sqlite3_bind_text(stmt, 3, md5.c_str(), -1, SQLITE_TRANSIENT);
 				sqlite3_bind_int64(stmt, 4, source);
-				if (!StepDone(db_, stmt, error)) return rollback();
+				if (!StepDone(db_, stmt, error)) return false;
 				if (sqlite3_changes(db_) != 1) {
 					if (error != nullptr) *error = "merge media ownership changed";
-					return rollback();
+					return false;
 				}
 			}
 			if (!Prepare(db_, "DELETE FROM games WHERE id = ?", &stmt, error))
-				return rollback();
+				return false;
 			sqlite3_bind_int64(stmt, 1, source);
-			if (!StepDone(db_, stmt, error)) return rollback();
+			if (!StepDone(db_, stmt, error)) return false;
 			if (sqlite3_changes(db_) != 1) {
 				if (error != nullptr) *error = "merge source game changed";
-				return rollback();
+				return false;
 			}
 		}
 		if (!Prepare(db_,
 			"UPDATE games SET ra_game_id = ?, identification_state = 1,"
-			" updated_at = ? WHERE id = ?", &stmt, error)) return rollback();
+			" updated_at = ? WHERE id = ?", &stmt, error)) return false;
 		sqlite3_bind_int64(stmt, 1, conflict.primary_ra_game_id);
 		sqlite3_bind_int64(stmt, 2, now);
 		sqlite3_bind_int64(stmt, 3, target);
-		if (!StepDone(db_, stmt, error)) return rollback();
+		if (!StepDone(db_, stmt, error)) return false;
 		if (sqlite3_changes(db_) != 1) {
 			if (error != nullptr) *error = "merge target game changed";
-			return rollback();
+			return false;
 		}
 		conflict.game_id = target;
 	}
@@ -1545,7 +1546,7 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 			" MIN(mb.bank_index), MIN(mb.ra_game_id)"
 			" FROM media m JOIN media_banks mb ON mb.media_md5 = m.md5"
 			" WHERE m.game_id = ? GROUP BY m.md5"
-			" ORDER BY m.ordinal, m.md5", &stmt, error)) return rollback();
+			" ORDER BY m.ordinal, m.md5", &stmt, error)) return false;
 		sqlite3_bind_int64(stmt, 1, game_id);
 		while (true) {
 			const int rc = sqlite3_step(stmt);
@@ -1553,7 +1554,7 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 			if (rc != SQLITE_ROW) {
 				if (error != nullptr) *error = sqlite3_errmsg(db_);
 				sqlite3_finalize(stmt);
-				return rollback();
+				return false;
 			}
 			MediaGroup item;
 			item.md5 = ColumnText(stmt, 0);
@@ -1570,12 +1571,12 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 		if (!Prepare(db_,
 			"SELECT media_md5, bank_index FROM launch_profiles"
 			" WHERE game_id = ? AND is_ra_anchor = 1",
-			&stmt, error)) return rollback();
+			&stmt, error)) return false;
 		sqlite3_bind_int64(stmt, 1, game_id);
 		if (sqlite3_step(stmt) != SQLITE_ROW) {
 			if (error != nullptr) *error = "split conflict has no RA anchor";
 			sqlite3_finalize(stmt);
-			return rollback();
+			return false;
 		}
 		anchor_md5 = ColumnText(stmt, 0);
 		anchor_bank = sqlite3_column_int(stmt, 1);
@@ -1586,13 +1587,13 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 		}
 		if (anchor_ra_game_id <= 0) {
 			if (error != nullptr) *error = "split conflict anchor is ambiguous";
-			return rollback();
+			return false;
 		}
 
 		if (!Prepare(db_, "DELETE FROM launch_profiles WHERE game_id = ?",
-			&stmt, error)) return rollback();
+			&stmt, error)) return false;
 		sqlite3_bind_int64(stmt, 1, game_id);
-		if (!StepDone(db_, stmt, error)) return rollback();
+		if (!StepDone(db_, stmt, error)) return false;
 
 		std::map<int64_t, int64_t> destination;
 		destination[anchor_ra_game_id] = game_id;
@@ -1601,17 +1602,17 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 			if (!Prepare(db_,
 				"INSERT INTO games(ra_game_id, title, sort_title, title_source,"
 				" identification_state, created_at, updated_at)"
-				" VALUES(?, ?, ?, 0, 1, ?, ?)", &stmt, error)) return rollback();
+				" VALUES(?, ?, ?, 0, 1, ?, ?)", &stmt, error)) return false;
 			sqlite3_bind_int64(stmt, 1, item.ra_game_id);
 			sqlite3_bind_text(stmt, 2, item.title.c_str(), -1, SQLITE_TRANSIENT);
 			const std::string sort_title = SortTitle(item.title);
 			sqlite3_bind_text(stmt, 3, sort_title.c_str(), -1, SQLITE_TRANSIENT);
 			sqlite3_bind_int64(stmt, 4, now);
 			sqlite3_bind_int64(stmt, 5, now);
-			if (!StepDone(db_, stmt, error)) return rollback();
+			if (!StepDone(db_, stmt, error)) return false;
 			if (sqlite3_changes(db_) != 1) {
 				if (error != nullptr) *error = "split game creation failed";
-				return rollback();
+				return false;
 			}
 			destination[item.ra_game_id] = sqlite3_last_insert_rowid(db_);
 		}
@@ -1620,29 +1621,29 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 		for (const MediaGroup& item : media) {
 			const int64_t dest = destination[item.ra_game_id];
 			if (!Prepare(db_, "UPDATE media SET game_id = ?, ordinal = ?"
-				" WHERE md5 = ? AND game_id = ?", &stmt, error)) return rollback();
+				" WHERE md5 = ? AND game_id = ?", &stmt, error)) return false;
 			sqlite3_bind_int64(stmt, 1, dest);
 			sqlite3_bind_int(stmt, 2, ordinals[item.ra_game_id]++);
 			sqlite3_bind_text(stmt, 3, item.md5.c_str(), -1, SQLITE_TRANSIENT);
 			sqlite3_bind_int64(stmt, 4, game_id);
-			if (!StepDone(db_, stmt, error)) return rollback();
+			if (!StepDone(db_, stmt, error)) return false;
 			if (sqlite3_changes(db_) != 1) {
 				if (error != nullptr) *error = "split media ownership changed";
-				return rollback();
+				return false;
 			}
 			if (first_media.find(item.ra_game_id) == first_media.end())
 				first_media[item.ra_game_id] = item;
 		}
 		if (!Prepare(db_,
 			"UPDATE games SET ra_game_id = ?, identification_state = 1,"
-			" updated_at = ? WHERE id = ?", &stmt, error)) return rollback();
+			" updated_at = ? WHERE id = ?", &stmt, error)) return false;
 		sqlite3_bind_int64(stmt, 1, anchor_ra_game_id);
 		sqlite3_bind_int64(stmt, 2, now);
 		sqlite3_bind_int64(stmt, 3, game_id);
-		if (!StepDone(db_, stmt, error)) return rollback();
+		if (!StepDone(db_, stmt, error)) return false;
 		if (sqlite3_changes(db_) != 1) {
 			if (error != nullptr) *error = "split source game changed";
-			return rollback();
+			return false;
 		}
 		for (const auto& entry : destination) {
 			const int64_t id = entry.first;
@@ -1655,16 +1656,16 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 			if (!Prepare(db_,
 				"INSERT INTO launch_profiles(game_id, drive, media_md5,"
 				" bank_index, is_ra_anchor) VALUES(?, 0, ?, ?, 1)",
-				&stmt, error)) return rollback();
+				&stmt, error)) return false;
 			sqlite3_bind_int64(stmt, 1, dest);
 			sqlite3_bind_text(stmt, 2, anchor.md5.c_str(), -1, SQLITE_TRANSIENT);
 			sqlite3_bind_int(stmt, 3, bank);
-			if (!StepDone(db_, stmt, error)) return rollback();
+			if (!StepDone(db_, stmt, error)) return false;
 		}
 	}
 
-	if (!Exec("COMMIT", error)) {
-		return rollback();
+	if (!transaction.Commit(error)) {
+		return false;
 	}
 	if (result != nullptr) {
 		*result = conflict;
@@ -1682,14 +1683,12 @@ bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 		}
 		return false;
 	}
-	if (!Exec("BEGIN IMMEDIATE", error)) {
-		return false;
-	}
+	Transaction transaction(*this, error);
+	if (!transaction) return false;
 
 	sqlite3_stmt *stmt = nullptr;
 	if (!Prepare(db_, "SELECT 1 FROM games WHERE id = ?",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_bind_int64(stmt, 1, target_game_id);
@@ -1699,13 +1698,11 @@ bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 		if (error != nullptr) {
 			*error = "target game does not exist";
 		}
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 
 	if (!Prepare(db_, "SELECT 1 FROM games WHERE id = ?",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_bind_int64(stmt, 1, source_game_id);
@@ -1715,7 +1712,6 @@ bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 		if (error != nullptr) {
 			*error = "source game does not exist";
 		}
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 
@@ -1723,7 +1719,6 @@ bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 	if (!Prepare(db_,
 		"SELECT COALESCE(MAX(ordinal), -1) FROM media WHERE game_id = ?",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_bind_int64(stmt, 1, target_game_id);
@@ -1735,7 +1730,6 @@ bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 			*error = sqlite3_errmsg(db_);
 		}
 		sqlite3_finalize(stmt);
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_finalize(stmt);
@@ -1744,7 +1738,6 @@ bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 	if (!Prepare(db_,
 		"SELECT md5 FROM media WHERE game_id = ? ORDER BY ordinal, md5",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_bind_int64(stmt, 1, source_game_id);
@@ -1758,7 +1751,6 @@ bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 				*error = sqlite3_errmsg(db_);
 			}
 			sqlite3_finalize(stmt);
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 		media_md5s.push_back(
@@ -1769,18 +1761,15 @@ bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 		if (error != nullptr) {
 			*error = "source game has no media";
 		}
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 
 	if (!Prepare(db_, "DELETE FROM launch_profiles WHERE game_id = ?",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_bind_int64(stmt, 1, source_game_id);
 	if (!StepDone(db_, stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 
@@ -1789,7 +1778,6 @@ bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 			"UPDATE media SET game_id = ?, ordinal = ?, detached_at = NULL"
 			" WHERE md5 = ? AND game_id = ?",
 			&stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 		sqlite3_bind_int64(stmt, 1, target_game_id);
@@ -1799,23 +1787,20 @@ bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 			SQLITE_TRANSIENT);
 		sqlite3_bind_int64(stmt, 4, source_game_id);
 		if (!StepDone(db_, stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 	}
 
 	if (!Prepare(db_, "DELETE FROM games WHERE id = ?",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_bind_int64(stmt, 1, source_game_id);
 	if (!StepDone(db_, stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 
-	return Exec("COMMIT", error);
+	return transaction.Commit(error);
 }
 
 bool RaLibrary::ListGames(std::vector<RaLibraryGameListItem> *games,
@@ -1912,9 +1897,8 @@ bool RaLibrary::MarkGameIdentified(int64_t game_id, int64_t ra_game_id,
 		title.empty() ? "RA Game " + std::to_string(ra_game_id) : title;
 	const std::string sort_title = SortTitle(saved_title);
 
-	if (!Exec("BEGIN IMMEDIATE", error)) {
-		return false;
-	}
+	Transaction transaction(*this, error);
+	if (!transaction) return false;
 
 	sqlite3_stmt *stmt = nullptr;
 	if (!Prepare(db_,
@@ -1925,7 +1909,6 @@ bool RaLibrary::MarkGameIdentified(int64_t game_id, int64_t ra_game_id,
 		" badge_url = ?, identification_state = 1, updated_at = ?"
 		" WHERE id = ?",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	const int64_t now = NowUnixTime();
@@ -1936,11 +1919,9 @@ bool RaLibrary::MarkGameIdentified(int64_t game_id, int64_t ra_game_id,
 	sqlite3_bind_int64(stmt, 5, now);
 	sqlite3_bind_int64(stmt, 6, game_id);
 	if (!StepDone(db_, stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	if (sqlite3_changes(db_) != 1) {
-		Exec("ROLLBACK", nullptr);
 		if (error != nullptr) {
 			*error = "game is not registered";
 		}
@@ -1951,18 +1932,16 @@ bool RaLibrary::MarkGameIdentified(int64_t game_id, int64_t ra_game_id,
 		"UPDATE media SET ra_game_id = ?, identification_state = 1,"
 		" verified_at = ? WHERE game_id = ?",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_bind_int64(stmt, 1, ra_game_id);
 	sqlite3_bind_int64(stmt, 2, now);
 	sqlite3_bind_int64(stmt, 3, game_id);
 	if (!StepDone(db_, stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 
-	return Exec("COMMIT", error);
+	return transaction.Commit(error);
 }
 
 bool RaLibrary::MarkGamePlayed(int64_t game_id, std::string *error)
@@ -2048,9 +2027,8 @@ bool RaLibrary::RegisterDesktopMediaInternal(const D88MediaInfo& media,
 		return true;
 	}
 
-	if (!Exec("BEGIN IMMEDIATE", error)) {
-		return false;
-	}
+	Transaction transaction(*this, error);
+	if (!transaction) return false;
 
 	const int64_t now = NowUnixTime();
 	if (game_id == 0) {
@@ -2066,7 +2044,6 @@ bool RaLibrary::RegisterDesktopMediaInternal(const D88MediaInfo& media,
 			"INSERT INTO games(title, sort_title, title_source, identification_state,"
 			" created_at, updated_at) VALUES(?, ?, 0, 0, ?, ?)",
 			&stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 		sqlite3_bind_text(stmt, 1, title.c_str(), -1, SQLITE_TRANSIENT);
@@ -2075,7 +2052,6 @@ bool RaLibrary::RegisterDesktopMediaInternal(const D88MediaInfo& media,
 		sqlite3_bind_int64(stmt, 3, now);
 		sqlite3_bind_int64(stmt, 4, now);
 		if (!StepDone(db_, stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 		game_id = sqlite3_last_insert_rowid(db_);
@@ -2090,7 +2066,6 @@ bool RaLibrary::RegisterDesktopMediaInternal(const D88MediaInfo& media,
 		" bank_count, working_relpath, ordinal, health_state, created_at, verified_at)"
 		" VALUES(?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
 		&stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 	sqlite3_bind_text(stmt, 1, media.md5.c_str(), -1, SQLITE_TRANSIENT);
@@ -2110,7 +2085,6 @@ bool RaLibrary::RegisterDesktopMediaInternal(const D88MediaInfo& media,
 	sqlite3_bind_int64(stmt, 10, now);
 	sqlite3_bind_int64(stmt, 11, now);
 	if (!StepDone(db_, stmt, error)) {
-		Exec("ROLLBACK", nullptr);
 		return false;
 	}
 
@@ -2119,7 +2093,6 @@ bool RaLibrary::RegisterDesktopMediaInternal(const D88MediaInfo& media,
 			"INSERT INTO media_banks(media_md5, bank_index, label, ra_hash)"
 			" VALUES(?, ?, ?, ?)",
 			&stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 		const std::string label =
@@ -2137,7 +2110,6 @@ bool RaLibrary::RegisterDesktopMediaInternal(const D88MediaInfo& media,
 			sqlite3_bind_null(stmt, 4);
 		}
 		if (!StepDone(db_, stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 	}
@@ -2147,18 +2119,16 @@ bool RaLibrary::RegisterDesktopMediaInternal(const D88MediaInfo& media,
 			"INSERT INTO launch_profiles(game_id, drive, media_md5, bank_index, is_ra_anchor)"
 			" VALUES(?, 0, ?, 0, 1)",
 			&stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 		sqlite3_bind_int64(stmt, 1, game_id);
 		sqlite3_bind_text(stmt, 2, media.md5.c_str(), -1, SQLITE_TRANSIENT);
 		if (!StepDone(db_, stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 	}
 
-	if (!Exec("COMMIT", error)) {
+	if (!transaction.Commit(error)) {
 		return false;
 	}
 
@@ -2189,9 +2159,8 @@ bool RaLibrary::UpdateMediaBankHashes(const D88MediaInfo& media,
 			return false;
 		}
 	}
-	if (!Exec("BEGIN IMMEDIATE", error)) {
-		return false;
-	}
+	Transaction transaction(*this, error);
+	if (!transaction) return false;
 
 	sqlite3_stmt *stmt = nullptr;
 	for (int bank = 0; bank < media.banks; bank++) {
@@ -2199,7 +2168,6 @@ bool RaLibrary::UpdateMediaBankHashes(const D88MediaInfo& media,
 			"UPDATE media_banks SET ra_hash = ?"
 			" WHERE media_md5 = ? AND bank_index = ?",
 			&stmt, error)) {
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 		sqlite3_bind_text(stmt, 1, media.bank_md5s[bank].c_str(), -1,
@@ -2210,11 +2178,10 @@ bool RaLibrary::UpdateMediaBankHashes(const D88MediaInfo& media,
 			if (error != nullptr && error->empty()) {
 				*error = "media bank is not registered";
 			}
-			Exec("ROLLBACK", nullptr);
 			return false;
 		}
 	}
-	return Exec("COMMIT", error);
+	return transaction.Commit(error);
 }
 
 bool RaLibrary::ListMediaBankHashes(std::vector<RaMediaBankHash> *hashes,
@@ -2317,18 +2284,13 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 		}
 	}
 
-	if (!Exec("BEGIN IMMEDIATE", error)) {
-		return false;
-	}
-	auto rollback = [&]() {
-		Exec("ROLLBACK", nullptr);
-		return false;
-	};
+	Transaction transaction(*this, error);
+	if (!transaction) return false;
 	const int64_t now = NowUnixTime();
 	sqlite3_stmt *stmt = nullptr;
 	if (!Prepare(db_, "SELECT media_md5, bank_index, ra_hash FROM media_banks",
 		&stmt, error)) {
-		return rollback();
+		return false;
 	}
 	struct BankUpdate {
 		std::string media_md5;
@@ -2347,7 +2309,7 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 				*error = sqlite3_errmsg(db_);
 			}
 			sqlite3_finalize(stmt);
-			return rollback();
+			return false;
 		}
 		BankUpdate update;
 		update.media_md5 = ColumnText(stmt, 0);
@@ -2367,7 +2329,7 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 			"UPDATE media_banks SET ra_game_id = ?, identification_state = ?"
 			" WHERE media_md5 = ? AND bank_index = ?",
 			&stmt, error)) {
-			return rollback();
+			return false;
 		}
 		if (update.game_id != 0) {
 			sqlite3_bind_int64(stmt, 1, update.game_id);
@@ -2381,7 +2343,7 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 			SQLITE_TRANSIENT);
 		sqlite3_bind_int(stmt, 4, update.bank);
 		if (!StepDone(db_, stmt, error)) {
-			return rollback();
+			return false;
 		}
 	}
 
@@ -2396,7 +2358,7 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 		"  WHEN COUNT(DISTINCT ra_game_id) = 1 THEN 1 ELSE 4 END"
 		"  FROM media_banks WHERE media_md5 = media.md5)";
 	if (!Exec(aggregate_media, error)) {
-		return rollback();
+		return false;
 	}
 
 	struct GameUpdate {
@@ -2418,7 +2380,7 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 		" LEFT JOIN media_banks mb ON mb.media_md5 = lp.media_md5"
 		"  AND mb.bank_index = lp.bank_index",
 		&stmt, error)) {
-		return rollback();
+		return false;
 	}
 	std::map<uint32_t, int> game_id_counts;
 	while (true) {
@@ -2431,7 +2393,7 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 				*error = sqlite3_errmsg(db_);
 			}
 			sqlite3_finalize(stmt);
-			return rollback();
+			return false;
 		}
 		GameUpdate update;
 		update.local_game_id = sqlite3_column_int64(stmt, 0);
@@ -2445,7 +2407,7 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 	}
 	sqlite3_finalize(stmt);
 	if (!Exec("UPDATE games SET ra_game_id = NULL", error)) {
-		return rollback();
+		return false;
 	}
 
 	for (const GameUpdate& update : game_updates) {
@@ -2463,7 +2425,7 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 				" badge_url = ?, identification_state = 1, updated_at = ?"
 				" WHERE id = ?",
 				&stmt, error)) {
-				return rollback();
+				return false;
 			}
 			sqlite3_bind_int64(stmt, 1, update.ra_game_id);
 			sqlite3_bind_text(stmt, 2, title.title.c_str(), -1, SQLITE_TRANSIENT);
@@ -2479,24 +2441,24 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 				"UPDATE games SET identification_state = ?, updated_at = ?"
 				" WHERE id = ?",
 				&stmt, error)) {
-				return rollback();
+				return false;
 			}
 			sqlite3_bind_int(stmt, 1, state);
 			sqlite3_bind_int64(stmt, 2, now);
 			sqlite3_bind_int64(stmt, 3, update.local_game_id);
 		}
 		if (!StepDone(db_, stmt, error)) {
-			return rollback();
+			return false;
 		}
 	}
 
 	if (!Prepare(db_, "DELETE FROM progress WHERE username = ?", &stmt,
 		error)) {
-		return rollback();
+		return false;
 	}
 	sqlite3_bind_text(stmt, 1, payload.username.c_str(), -1, SQLITE_TRANSIENT);
 	if (!StepDone(db_, stmt, error)) {
-		return rollback();
+		return false;
 	}
 	for (const RaLibraryProgress& item : payload.progress) {
 		if (!Prepare(db_,
@@ -2504,7 +2466,7 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 			" core_unlocked, hardcore_unlocked, points_total,"
 			" points_unlocked, synced_at) VALUES(?, ?, ?, ?, ?, NULL, NULL, ?)",
 			&stmt, error)) {
-			return rollback();
+			return false;
 		}
 		sqlite3_bind_text(stmt, 1, payload.username.c_str(), -1,
 			SQLITE_TRANSIENT);
@@ -2514,7 +2476,7 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 		sqlite3_bind_int64(stmt, 5, item.hardcore_unlocked);
 		sqlite3_bind_int64(stmt, 6, now);
 		if (!StepDone(db_, stmt, error)) {
-			return rollback();
+			return false;
 		}
 	}
 
@@ -2523,15 +2485,15 @@ bool RaLibrary::ApplyLibrarySync(const RaLibrarySyncPayload& payload,
 		" VALUES(?, ?, 0) ON CONFLICT(sync_key) DO UPDATE SET"
 		" completed_at = excluded.completed_at, result_code = 0",
 		&stmt, error)) {
-		return rollback();
+		return false;
 	}
 	const std::string sync_key = "library:" + payload.username + ":pc8800";
 	sqlite3_bind_text(stmt, 1, sync_key.c_str(), -1, SQLITE_TRANSIENT);
 	sqlite3_bind_int64(stmt, 2, now);
 	if (!StepDone(db_, stmt, error)) {
-		return rollback();
+		return false;
 	}
-	return Exec("COMMIT", error);
+	return transaction.Commit(error);
 }
 
 RaImageCacheLoadResult RaLibrary::LoadCachedImage(const std::string& url,
