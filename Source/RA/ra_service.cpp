@@ -2426,11 +2426,18 @@ void RaService::DeleteCredentialsForRejectedToken()
 bool RaService::SaveReissuedToken(const RaCredentials& current)
 {
 	RaCredentials previous;
-	std::string error;
-	if (!credentials_->Load(&previous, &error)) {
-		return credentials_->Save(current, nullptr);
+	const RaCredentialRead read = credentials_->Read(&previous, nullptr);
+	if (read != RaCredentialRead::Loaded) {
+		// A failed read can mean the old token is still in the OS store.
+		// Only replace it when there are no records that may need it.
+		size_t retained = 0;
+		if (!pending_unlock_store_->CountPendingUnlocks(current.username,
+			&retained, nullptr)) return false;
+		if (read == RaCredentialRead::Unavailable) return retained == 0;
+		return credentials_->Save(current, nullptr) || retained == 0;
 	}
 	bool ready = true;
+	bool retained = false;
 	if (previous.username != current.username) {
 		// The credential store tracks one account.
 		credentials_->Delete(nullptr);
@@ -2439,6 +2446,7 @@ bool RaService::SaveReissuedToken(const RaCredentials& current)
 		std::vector<RaPendingUnlockRecord> records;
 		ready = pending_unlock_store_->ListPendingUnlocks(current.username,
 			&records, nullptr);
+		retained = !records.empty();
 		for (const RaPendingUnlockRecord& record : records) {
 			if (!ready) break;
 			if (!VerifyRaPendingUnlockMac(previous.token, record) ||
@@ -2451,7 +2459,7 @@ bool RaService::SaveReissuedToken(const RaCredentials& current)
 		}
 	}
 	credentials_->ClearSecret(&previous);
-	return ready && credentials_->Save(current, nullptr);
+	return ready && (credentials_->Save(current, nullptr) || !retained);
 }
 
 void RaService::AbortLoginInProgress()

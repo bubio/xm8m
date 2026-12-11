@@ -294,13 +294,15 @@ class FailingDeleteCredentialsStore : public Xm8Ra::RaCredentialsStore {
 public:
 	bool Save(const Xm8Ra::RaCredentials& value, std::string *) override
 	{
+		if (fail_save) return false;
 		credentials = value;
 		return true;
 	}
-	bool Load(Xm8Ra::RaCredentials *value, std::string *) const override
+	Xm8Ra::RaCredentialRead Read(Xm8Ra::RaCredentials *value, std::string *) const override
 	{
 		if (value != nullptr) *value = credentials;
-		return !credentials.token.empty();
+		return credentials.token.empty() ? Xm8Ra::RaCredentialRead::Missing :
+			Xm8Ra::RaCredentialRead::Loaded;
 	}
 	bool Delete(std::string *error) override
 	{
@@ -315,6 +317,7 @@ public:
 
 	Xm8Ra::RaCredentials credentials;
 	bool delete_attempted = false;
+	bool fail_save = false;
 };
 
 uint32_t ReadFrameMemory(uint32_t address, uint8_t *buffer,
@@ -726,6 +729,11 @@ void TestPendingUnlockIntegrity(const std::string& base)
 
 		Check(service.BeginLoginWithPassword(account, "secret", &error),
 			"log in again after the token was rejected");
+		const std::string hint_path = root + "/credentials_user.txt";
+		const std::string unreadable_hint(4096, 'x');
+		Check(Xm8Ra::WriteRaFile(hint_path,
+			reinterpret_cast<const uint8_t *>(unreadable_hint.data()),
+			unreadable_hint.size(), &error), "make saved credentials unreadable");
 		pending_unlocks.fail_mac_update_id = pending_unlocks.records[2].id;
 		const auto requests_before_login_response = fake_http_raw->SentRequests().size();
 		fake_http_raw->Complete(MakeJsonResponse(service.LastIssuedRequestId(),
@@ -733,6 +741,15 @@ void TestPendingUnlockIntegrity(const std::string& base)
 			"\"Token\":\"new-token\",\"Score\":1,\"SoftcoreScore\":2,"
 			"\"Messages\":0}"));
 		service.DrainHttp();
+		const std::string hint = account + "\n";
+		Check(service.UnlockSyncSnapshot().state == Xm8Ra::RaUnlockSyncState::None &&
+			credentials.Read(&kept, &error) == Xm8Ra::RaCredentialRead::Unavailable,
+			"an unreadable credential hint blocks an overwrite and leaves sync retryable");
+		Check(Xm8Ra::WriteRaFile(hint_path, reinterpret_cast<const uint8_t *>(hint.data()),
+			hint.size(), &error) && credentials.Load(&kept, &error) &&
+			kept.token == "old-token", "old token survived the read failure");
+		Check(!service.BeginPendingUnlockSync(&error),
+			"resume migration and encounter the injected partial write failure");
 		Check(credentials.Load(&kept, &error) && kept.token == "old-token" &&
 			service.UnlockSyncSnapshot().state == Xm8Ra::RaUnlockSyncState::None &&
 			fake_http_raw->SentRequests().size() == requests_before_login_response &&
@@ -997,6 +1014,28 @@ int main()
 		Check(service.Logout(true, &error) &&
 			!pending_unlocks.recovery_required,
 			"confirmed logout clears the recovery marker");
+	}
+
+	{
+		MemoryPendingUnlockStore pending_unlocks;
+		auto credentials = std::make_unique<FailingDeleteCredentialsStore>();
+		credentials->fail_save = true;
+		auto http = MakeFakeHttp();
+		auto *fake_http = http.get();
+		Xm8Ra::RaServiceOptions options;
+		options.ra_root = base;
+		options.credentials_store = std::move(credentials);
+		options.http_client = std::move(http);
+		options.pending_unlock_store = &pending_unlocks;
+		Xm8Ra::RaService service(std::move(options));
+		std::string error;
+		Check(service.BeginLoginWithPassword("credential-player", "secret", &error),
+			"begin login with a store that cannot save");
+		fake_http->Complete(MakeJsonResponse(service.LastIssuedRequestId(),
+			R"({"Success":true,"User":"credential-player","Token":"credential-token","Score":1,"SoftcoreScore":2,"Messages":0})"));
+		service.DrainHttp();
+		Check(service.BeginLoadGameByHash(kKnownSupportedPc8800Hash, &error),
+			"credential save failure alone does not block identification with an empty outbox");
 	}
 
 	{

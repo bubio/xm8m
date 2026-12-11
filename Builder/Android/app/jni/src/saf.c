@@ -754,7 +754,7 @@ int Android_RaLoadCredential(const char *username, unsigned char **token, size_t
 	(*env)->DeleteLocalRef(env, user);
 	if (JNI_HasException(env) || bytes == NULL) return 0;
 	const jsize length = (*env)->GetArrayLength(env, bytes);
-	if (length <= 0) { (*env)->DeleteLocalRef(env, bytes); return 0; }
+	if (length == 0) { (*env)->DeleteLocalRef(env, bytes); return -1; }
 	unsigned char *copy = (unsigned char*)malloc((size_t)length);
 	if (copy == NULL) { (*env)->DeleteLocalRef(env, bytes); return 0; }
 	(*env)->GetByteArrayRegion(env, bytes, 0, length, (jbyte*)copy); (*env)->DeleteLocalRef(env, bytes);

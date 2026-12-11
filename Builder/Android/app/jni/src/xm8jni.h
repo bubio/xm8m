@@ -110,6 +110,7 @@ void Android_RaHttpCancelAll(void);
 int Android_RaHasNetwork(void);
 int Android_RaSaveCredential(const char *username, const unsigned char *token,
 	size_t token_size);
+// Returns 1 on success, -1 when absent, or 0 on a read failure.
 int Android_RaLoadCredential(const char *username, unsigned char **token,
 	size_t *token_size);
 int Android_RaDeleteCredential(const char *username);

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -29,6 +30,18 @@ namespace {
 constexpr const char *kService = "net.retropc.pi.XM8.RetroAchievements";
 constexpr size_t kMaxUsernameBytes = 256;
 constexpr size_t kMaxTokenBytes = 4096;
+
+#if defined(__linux__) && !defined(__ANDROID__) && defined(XM8_RA_HAS_LIBSECRET)
+const SecretSchema kCredentialSchema = {
+	kService,
+	SECRET_SCHEMA_NONE,
+	{
+		{ "service", SECRET_SCHEMA_ATTRIBUTE_STRING },
+		{ "account", SECRET_SCHEMA_ATTRIBUTE_STRING },
+		{ nullptr, SECRET_SCHEMA_ATTRIBUTE_STRING }
+	}
+};
+#endif
 
 bool SetError(std::string *error, const char *message)
 {
@@ -316,17 +329,8 @@ bool SavePlatformToken(const std::string& username, const std::string& token,
 	}
 	return true;
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(XM8_RA_HAS_LIBSECRET)
-	static const SecretSchema schema = {
-		"net.retropc.pi.XM8.RetroAchievements",
-		SECRET_SCHEMA_NONE,
-		{
-			{ "service", SECRET_SCHEMA_ATTRIBUTE_STRING },
-			{ "account", SECRET_SCHEMA_ATTRIBUTE_STRING },
-			{ nullptr, SECRET_SCHEMA_ATTRIBUTE_STRING }
-		}
-	};
 	GError *gerror = nullptr;
-	const gboolean ok = secret_password_store_sync(&schema,
+	const gboolean ok = secret_password_store_sync(&kCredentialSchema,
 		SECRET_COLLECTION_DEFAULT, "XM8 RetroAchievements", token.c_str(),
 		nullptr, &gerror, "service", kService, "account", username.c_str(),
 		nullptr);
@@ -347,14 +351,16 @@ bool SavePlatformToken(const std::string& username, const std::string& token,
 }
 
 bool LoadPlatformToken(const std::string& username, std::string *token,
-	std::string *error)
+	std::string *error, bool *missing)
 {
 	if (token == nullptr) {
 		return false;
 	}
 	token->clear();
 	if (IsTestMemoryBackendEnabled()) {
-		return LoadTestToken(username, token, error);
+		const bool found = LoadTestToken(username, token, error);
+		*missing = !found;
+		return found;
 	}
 
 #ifdef _WIN32
@@ -364,7 +370,8 @@ bool LoadPlatformToken(const std::string& username, std::string *token,
 	}
 	PCREDENTIALW credential = nullptr;
 	if (CredReadW(target.c_str(), CRED_TYPE_GENERIC, 0, &credential) == FALSE) {
-		return SetError(error, "RA token is not stored");
+		*missing = GetLastError() == ERROR_NOT_FOUND;
+		return SetError(error, *missing ? "RA token is not stored" : "failed to load RA token");
 	}
 	token->assign(reinterpret_cast<const char *>(credential->CredentialBlob),
 		reinterpret_cast<const char *>(credential->CredentialBlob) +
@@ -393,6 +400,7 @@ bool LoadPlatformToken(const std::string& username, std::string *token,
 		CFGetTypeID(result) != CFDataGetTypeID()) {
 		if (result != nullptr) CFRelease(result);
 		if (status == errSecItemNotFound) {
+			*missing = true;
 			return SetError(error, "RA token is not stored");
 		}
 		return SetMacStatusError(error, "failed to load RA token", status);
@@ -405,23 +413,14 @@ bool LoadPlatformToken(const std::string& username, std::string *token,
 	CFRelease(result);
 	return !token->empty() || SetError(error, "RA token is empty");
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(XM8_RA_HAS_LIBSECRET)
-	static const SecretSchema schema = {
-		"net.retropc.pi.XM8.RetroAchievements",
-		SECRET_SCHEMA_NONE,
-		{
-			{ "service", SECRET_SCHEMA_ATTRIBUTE_STRING },
-			{ "account", SECRET_SCHEMA_ATTRIBUTE_STRING },
-			{ nullptr, SECRET_SCHEMA_ATTRIBUTE_STRING }
-		}
-	};
 	GError *gerror = nullptr;
-	gchar *secret = secret_password_lookup_sync(&schema, nullptr, &gerror,
+	gchar *secret = secret_password_lookup_sync(&kCredentialSchema, nullptr, &gerror,
 		"service", kService, "account", username.c_str(), nullptr);
-	if (gerror != nullptr) {
-		g_error_free(gerror);
-	}
+	const bool lookup_failed = gerror != nullptr;
+	if (lookup_failed) g_error_free(gerror);
 	if (secret == nullptr) {
-		return SetError(error, "RA token is not stored");
+		*missing = !lookup_failed;
+		return SetError(error, *missing ? "RA token is not stored" : "failed to load RA token");
 	}
 	token->assign(secret);
 	secret_password_free(secret);
@@ -429,8 +428,10 @@ bool LoadPlatformToken(const std::string& username, std::string *token,
 #elif defined(__ANDROID__)
 	unsigned char *stored = nullptr;
 	size_t stored_size = 0;
-	if (Android_RaLoadCredential(username.c_str(), &stored, &stored_size) == 0) {
-		return SetError(error, "RA token is not stored");
+	const int status = Android_RaLoadCredential(username.c_str(), &stored, &stored_size);
+	if (status <= 0) {
+		*missing = status < 0;
+		return SetError(error, *missing ? "RA token is not stored" : "failed to load RA token");
 	}
 	token->assign(reinterpret_cast<const char *>(stored), stored_size);
 	volatile unsigned char *clear = stored;
@@ -482,17 +483,8 @@ bool DeletePlatformToken(const std::string& username, std::string *error)
 	}
 	return true;
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(XM8_RA_HAS_LIBSECRET)
-	static const SecretSchema schema = {
-		"net.retropc.pi.XM8.RetroAchievements",
-		SECRET_SCHEMA_NONE,
-		{
-			{ "service", SECRET_SCHEMA_ATTRIBUTE_STRING },
-			{ "account", SECRET_SCHEMA_ATTRIBUTE_STRING },
-			{ nullptr, SECRET_SCHEMA_ATTRIBUTE_STRING }
-		}
-	};
 	GError *gerror = nullptr;
-	secret_password_clear_sync(&schema, nullptr, &gerror, "service", kService,
+	secret_password_clear_sync(&kCredentialSchema, nullptr, &gerror, "service", kService,
 		"account", username.c_str(), nullptr);
 	if (gerror != nullptr) {
 		g_error_free(gerror);
@@ -539,26 +531,26 @@ bool RaPlatformCredentialsStore::Save(const RaCredentials& credentials,
 	return true;
 }
 
-bool RaPlatformCredentialsStore::Load(RaCredentials *credentials,
+RaCredentialRead RaPlatformCredentialsStore::Read(RaCredentials *credentials,
 	std::string *error) const
 {
-	if (credentials == nullptr) {
-		return false;
-	}
+	if (credentials == nullptr) return RaCredentialRead::Unavailable;
 	credentials->username.clear();
 	credentials->token.clear();
 
+	const std::string hint = UsernameHintPath();
 	std::string username;
-	if (!ReadUsernameHint(UsernameHintPath(), &username, error)) {
-		return false;
+	if (!ReadUsernameHint(hint, &username, error)) {
+		RaFileInfo info;
+		return GetRaFileInfoNoFollow(hint, &info) && info.kind == RaFileKind::Missing ?
+			RaCredentialRead::Missing : RaCredentialRead::Unavailable;
 	}
-	std::string token;
-	if (!LoadPlatformToken(username, &token, error)) {
-		return false;
+	bool missing = false;
+	if (!LoadPlatformToken(username, &credentials->token, error, &missing)) {
+		return missing ? RaCredentialRead::Missing : RaCredentialRead::Unavailable;
 	}
-	credentials->username = username;
-	credentials->token = token;
-	return true;
+	credentials->username = std::move(username);
+	return RaCredentialRead::Loaded;
 }
 
 bool RaPlatformCredentialsStore::Delete(std::string *error)

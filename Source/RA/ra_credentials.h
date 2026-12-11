@@ -11,12 +11,18 @@ struct RaCredentials {
 	std::string token;
 };
 
+enum class RaCredentialRead { Loaded, Missing, Unavailable };
+
 class RaCredentialsStore {
 public:
 	virtual ~RaCredentialsStore() = default;
 
 	virtual bool Save(const RaCredentials& credentials, std::string *error) = 0;
-	virtual bool Load(RaCredentials *credentials, std::string *error) const = 0;
+	virtual RaCredentialRead Read(RaCredentials *credentials, std::string *error) const = 0;
+	bool Load(RaCredentials *credentials, std::string *error) const
+	{
+		return Read(credentials, error) == RaCredentialRead::Loaded;
+	}
 	virtual bool Delete(std::string *error) = 0;
 	virtual void ClearSecret(RaCredentials *credentials) const = 0;
 };
@@ -26,7 +32,7 @@ public:
 	explicit RaPlatformCredentialsStore(const std::string& ra_root);
 
 	bool Save(const RaCredentials& credentials, std::string *error) override;
-	bool Load(RaCredentials *credentials, std::string *error) const override;
+	RaCredentialRead Read(RaCredentials *credentials, std::string *error) const override;
 	bool Delete(std::string *error) override;
 	void ClearSecret(RaCredentials *credentials) const override;
 
