@@ -3933,6 +3933,8 @@ void pc88_crtc_t::expand_buffer(bool hireso, bool line400)
 			memset(attrib.expand, 0xe0, sizeof(attrib.expand));
 		} else {
 			for(int cy = 0, ytop = 0, ofs = 0; cy < height && ytop < 200; cy++, ytop += char_height_tmp, ofs += 80 + attrib.num * 2) {
+				// Upper and lower lines do not carry over to the next row.
+				attrib.data &= ~0x0c;
 				uint8 flags[128];
 				memset(flags, 0, sizeof(flags));
 				for(int i = 2 * (attrib.num - 1); i >= 0; i -= 2) {
