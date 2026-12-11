@@ -379,7 +379,6 @@ private:
 
 	struct PendingAwardContext;
 	struct PendingLeaderboardContext;
-	struct PendingSyncContext;
 
 	enum class LoginKind {
 		None,
@@ -421,12 +420,12 @@ private:
 		const rc_api_server_response_t *server_response, void *userdata);
 	static void RC_CCONV PendingLeaderboardCallback(
 		const rc_api_server_response_t *server_response, void *userdata);
-	static void RC_CCONV PendingSyncCallback(
-		const rc_api_server_response_t *server_response, void *userdata);
 
 	void HandleLoginCallback(int result, const char *error_message);
 	bool InterceptAwardRequest(const rc_api_request_t *request,
 		rc_client_server_callback_t callback, void *callback_data);
+	bool SendAward(const rc_api_request_t *request, const RaPendingUnlockRecord& record,
+		rc_client_server_callback_t callback = nullptr, void *callback_data = nullptr);
 	bool InterceptLeaderboardSubmission(const rc_api_request_t *request,
 		rc_client_server_callback_t callback, void *callback_data);
 	bool StartPendingLeaderboardRequest(PendingLeaderboardContext *context);
@@ -499,13 +498,12 @@ private:
 	RaUnlockSyncSnapshot unlock_sync_;
 	std::vector<RaPendingUnlockRecord> pending_unlock_sync_records_;
 	size_t pending_unlock_sync_offset_ = 0;
-	uint64_t pending_unlock_sync_generation_ = 0;
 	std::map<uint64_t, PendingAwardContext *> pending_award_requests_;
 	std::map<uint64_t, PendingLeaderboardContext *>
 		pending_leaderboard_requests_;
 	std::map<PendingLeaderboardContext *, PendingLeaderboardContext *>
 		pending_leaderboard_retries_;
-	std::map<uint64_t, PendingSyncContext *> pending_unlock_sync_requests_;
+	PendingAwardContext *pending_unlock_sync_request_ = nullptr;
 	bool canceling_submission_requests_ = false;
 	std::string integrity_failure_;
 	std::map<std::string, bool> library_sync_local_hashes_;

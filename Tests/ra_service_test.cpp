@@ -1210,19 +1210,28 @@ int main()
 			"\"Token\":\"retry-token\",\"Score\":1,\"SoftcoreScore\":2,"
 			"\"Messages\":0}"));
 		service.DrainHttp();
-		fake_http_raw->Complete(MakeJsonResponseWithStatus(
-			service.LastIssuedRequestId(), 503,
-			"{\"Success\":false,\"Error\":\"Maintenance\"}"));
-		service.DrainHttp();
-		Check(service.UnlockSyncSnapshot().state ==
-			Xm8Ra::RaUnlockSyncState::None &&
-			pending_unlocks.records.size() == 1 &&
-			pending_unlocks.records[0].status ==
-				Xm8Ra::RaPendingUnlockStatus::Pending,
-			"HTTP 503 remains Pending and requests a scheduled retry");
-
-		Check(service.BeginPendingUnlockSync(&error),
-			"retry pending unlock sync after transient failure");
+		for (const int status : {429, 500, 503}) {
+			pending_unlocks.fail_mark = status == 500;
+			fake_http_raw->Complete(MakeJsonResponseWithStatus(
+				service.LastIssuedRequestId(), status,
+				R"({"Success":false,"Error":"Temporary failure"})"));
+			service.DrainHttp();
+			Check(service.UnlockSyncSnapshot().state == Xm8Ra::RaUnlockSyncState::None &&
+				pending_unlocks.records.size() == 1 &&
+				pending_unlocks.records[0].status == Xm8Ra::RaPendingUnlockStatus::Pending,
+				"transient HTTP failure leaves the unlock pending");
+			if (pending_unlocks.fail_mark) {
+				std::string integrity_failure;
+				Check(service.TakeIntegrityFailure(&integrity_failure) &&
+					integrity_failure == "forced pending mark failure" &&
+					pending_unlocks.records.size() == 1 &&
+					pending_unlocks.records[0].attempt_count == 1,
+					"replay attempt write failure is reported and keeps the durable row");
+			}
+			pending_unlocks.fail_mark = false;
+			Check(service.BeginPendingUnlockSync(&error),
+				"retry pending unlock sync after transient failure");
+		}
 		fake_http_raw->Complete(MakeJsonResponse(service.LastIssuedRequestId(),
 			"{\"Success\":true,\"AchievementID\":78}"));
 		service.DrainHttp();
@@ -2286,19 +2295,27 @@ int main()
 			"token is used in HTTP but not represented by outbox record");
 		const size_t unlock_requests_before_retry =
 			fake_http_raw->SentRequests().size();
+		pending_unlocks.fail_mark = true;
 		fake_http_raw->Complete(MakeJsonResponseWithStatus(
-			service.LastIssuedRequestId(), 429,
-			"{\"Success\":false,\"Error\":\"Too many requests\"}"));
+			service.LastIssuedRequestId(), 500,
+			"{\"Success\":false,\"Error\":\"Temporary server error\"}"));
 		service.DrainHttp();
 		Check(pending_unlocks.records.size() == 1 &&
 			pending_unlocks.records[0].status ==
 				Xm8Ra::RaPendingUnlockStatus::Pending,
-			"live HTTP 429 remains Pending instead of becoming Held");
+			"live HTTP 500 remains Pending instead of becoming Held");
 		Check(fake_http_raw->SentRequests().size() ==
 			unlock_requests_before_retry &&
 			service.UnlockSyncSnapshot().state ==
 				Xm8Ra::RaUnlockSyncState::None,
-			"live transient failure is handed to the persistent outbox");
+			"live transient failure remains eligible for the automatic outbox retry");
+		std::string integrity_failure;
+		Check(service.TakeIntegrityFailure(&integrity_failure) &&
+			integrity_failure == "forced pending mark failure" &&
+			pending_unlocks.records.size() == 1 &&
+			pending_unlocks.records[0].attempt_count == 0,
+			"live attempt write failure is reported and keeps the durable row");
+		pending_unlocks.fail_mark = false;
 		Check(service.BeginPendingUnlockSync(&error),
 			"restart retained live unlock through the outbox owner");
 		Check(fake_http_raw->SentRequests().size() ==
