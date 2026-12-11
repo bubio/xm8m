@@ -713,6 +713,20 @@ int main()
 	Check(ExecSql(library.DatabasePath(), "DROP TRIGGER fail_library_sync",
 		&error), "remove forced sync failure trigger");
 
+	Check(ExecSql(library.DatabasePath(),
+		"CREATE TABLE commit_guard(id INTEGER REFERENCES games(id)"
+		" DEFERRABLE INITIALLY DEFERRED);"
+		"CREATE TRIGGER fail_library_commit AFTER INSERT ON progress"
+		" WHEN NEW.username = 'rollback' BEGIN"
+		" INSERT INTO commit_guard VALUES(-1); END;", &error),
+		"install a failure that is reported at commit");
+	Check(!library.ApplyLibrarySync(rollback_sync, &error) &&
+		QueryInt(library.DatabasePath(), "SELECT COUNT(*) FROM commit_guard") == 0,
+		"failed commit rolls back the entire write");
+	Check(ExecSql(library.DatabasePath(),
+		"DROP TRIGGER fail_library_commit; DROP TABLE commit_guard;", &error),
+		"failed commit leaves no open transaction");
+
 	Xm8Ra::RaLibrarySyncPayload other_user = sync;
 	other_user.username = "other";
 	other_user.progress[0].core_unlocked = 1;
