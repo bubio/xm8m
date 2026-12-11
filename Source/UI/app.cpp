@@ -474,7 +474,6 @@ App::App()
 	ra_saved_login_started = false;
 	ra_manual_login_started = false;
 	ra_library_sync_started_for_login = false;
-	ra_session_state = Xm8Ra::RaSessionState::Ready;
 	ra_overlay_joystick_prev = 0;
 	ra_overlay_mouse_target_valid = false;
 	ra_overlay_mouse_outside = false;
@@ -505,8 +504,6 @@ App::App()
 	ra_menu_error_scroll_active = false;
 	ra_menu_detail_active = false;
 	ra_menu_presence_scroll_started = 0;
-	ra_pending_library_game_id = 0;
-	ra_loaded_library_game_id = 0;
 #endif
 
 	// flags
@@ -1137,7 +1134,7 @@ bool App::EjectDiskFromMenu(int drive, std::string *error)
 	}
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
 	if (ra_mode_enabled && !Xm8Ra::CanEjectRaMedia(drive,
-		!ra_pending_game_hash.empty())) {
+		GetRaSessionState() == Xm8Ra::RaSessionState::Starting)) {
 		if (error != NULL) *error = "RA game load is still pending";
 		return false;
 	}
@@ -1207,7 +1204,7 @@ bool App::OpenDiskSpecsFromUser(const std::vector<DiskSpec>& specs,
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
 	// Drive 1 cannot be replaced while RA is identifying it. Refuse the whole
 	// request before either drive changes.
-	if (ra_session_state == Xm8Ra::RaSessionState::Starting) {
+	if (GetRaSessionState() == Xm8Ra::RaSessionState::Starting) {
 		for (const DiskSpec& spec : specs) {
 			if (spec.drive == 0) {
 				if (error != NULL) *error = "RA game load is still pending";
@@ -1347,14 +1344,14 @@ bool App::ClassifyRaDisk(int drive, RaResolvedDisk *ra_disk,
 	context.ra_enabled = true;
 	context.role = drive == 0 ? Xm8Ra::RaDiskRole::Anchor :
 		Xm8Ra::RaDiskRole::Auxiliary;
-	context.session_state = ra_session_state;
-	if (Xm8Ra::IsRaSessionEvaluating(ra_session_state)) {
+	context.session_state = GetRaSessionState();
+	if (Xm8Ra::IsRaSessionEvaluating(context.session_state)) {
 		context.relation = ClassifyRaMediaForCurrentGame(ra_disk->ra_hash);
 		ra_disk->same_title =
 			context.relation == Xm8Ra::RaMediaRelation::CurrentGame;
 	}
-	context.same_hash = drive == 0 && !ra_loaded_game_hash.empty() &&
-		ra_loaded_game_hash == ra_disk->ra_hash;
+	context.same_hash = drive == 0 && ra_service != NULL && !ra_disk->ra_hash.empty() &&
+		ra_service->GameSessionSnapshot().hash == ra_disk->ra_hash;
 	ra_disk->action = Xm8Ra::ClassifyRaDiskAction(context);
 	if (ra_disk->action == Xm8Ra::RaDiskAction::RejectBusy) {
 		if (error != NULL) *error = "RA game load is still pending";
@@ -1369,13 +1366,13 @@ bool App::ClassifyRaDisk(int drive, RaResolvedDisk *ra_disk,
 //
 void App::JoinRaActiveLibraryGame(int64_t media_library_game)
 {
-	if (ra_library == NULL || ra_loaded_library_game_id <= 0 ||
-		media_library_game <= 0 ||
-		media_library_game == ra_loaded_library_game_id) {
+	if (ra_library == NULL || ra_service == NULL) return;
+	const int64_t active_game = ra_service->GameSessionSnapshot().library_game_id;
+	if (active_game <= 0 || media_library_game <= 0 || media_library_game == active_game) {
 		return;
 	}
 	std::string error;
-	if (!ra_library->MergeGameMedia(ra_loaded_library_game_id,
+	if (!ra_library->MergeGameMedia(active_game,
 		media_library_game, &error)) {
 		AddRaNotice("RA: library update failed");
 	}
@@ -1395,7 +1392,6 @@ void App::CommitRaDiskAction(const RaResolvedDisk& ra_disk,
 	case Xm8Ra::RaDiskAction::MountSameGameAnchor:
 		// Another disk of the running game. The session continues and
 		// rc_client is told afterwards; its answer is not awaited.
-		ra_loaded_game_hash = ra_disk.ra_hash;
 		if (ra_service != NULL) {
 			ra_service->SetActiveMediaForCurrentGame(ra_disk.ra_hash, nullptr);
 		}
@@ -1484,7 +1480,7 @@ void App::ProcessRaMediaNotification()
 	const bool rejected = change.state == Xm8Ra::RaMediaChangeState::Failed &&
 		change.result == RC_HARDCORE_DISABLED;
 	ra_service->ClearMediaChangeResult();
-	if (rejected && Xm8Ra::IsRaSessionEvaluating(ra_session_state)) {
+	if (rejected && Xm8Ra::IsRaSessionEvaluating(GetRaSessionState())) {
 		EnterRaOfflineSession("media is not registered for this game");
 	}
 }
@@ -1529,16 +1525,10 @@ void App::EnterRaOfflineSession(const std::string& message)
 	ra_saved_login_retry_for_launch = false;
 	ra_menu_status.EnterOfflineSession();
 	if (ra_service != NULL) {
-		ra_service->UnloadGame();
+		ra_service->UnloadGame(Xm8Ra::RaSessionSignal::SessionInvalidated);
 	}
-	ra_session_state = Xm8Ra::TransitionRaSession(ra_session_state,
-		Xm8Ra::RaSessionSignal::SessionInvalidated);
 	RestoreRaSessionOverrides();
 	if (audio != NULL) CtrlAudio();
-	ra_pending_game_hash.clear();
-	ra_pending_library_game_id = 0;
-	ra_loaded_library_game_id = 0;
-	ra_loaded_game_hash.clear();
 	ra_leaderboard_scoreboards.clear();
 	if (ra_overlay != NULL) {
 		ra_overlay->ClearGameplayStatus();
@@ -1549,11 +1539,15 @@ void App::EnterRaOfflineSession(const std::string& message)
 	menu->UpdateRaStatus();
 }
 
+Xm8Ra::RaSessionState App::GetRaSessionState() const
+{
+	return ra_service != NULL ? ra_service->SessionState() : Xm8Ra::RaSessionState::Ready;
+}
+
 void App::StopRaSession()
 {
 	ra_saved_login_retry_for_launch = false;
-	ra_session_state = Xm8Ra::TransitionRaSession(ra_session_state,
-		Xm8Ra::RaSessionSignal::StopGame);
+	if (ra_service != NULL) ra_service->UnloadGame();
 	SetRaMenuStatusAfterSessionStop();
 	RestoreRaSessionOverrides();
 	if (audio != NULL) CtrlAudio();
@@ -1627,8 +1621,7 @@ void App::ProcessRaLibrarySync()
 	}
 	if (snapshot.state != Xm8Ra::RaLibrarySyncState::None ||
 		ra_library_sync_started_for_login ||
-		ra_session_state != Xm8Ra::RaSessionState::Ready ||
-		!ra_pending_game_hash.empty() ||
+		GetRaSessionState() != Xm8Ra::RaSessionState::Ready ||
 		ra_service->LoginSnapshot().state != Xm8Ra::RaLoginState::LoggedIn ||
 		ra_service->GameSessionSnapshot().state !=
 			Xm8Ra::RaGameSessionState::NoGame) {
@@ -1886,7 +1879,7 @@ Xm8Ra::RaSessionPolicyContext App::GetRaPolicyContext() const
 	Xm8Ra::RaSessionPolicyContext context;
 	context.ra_enabled = ra_mode_enabled;
 	context.selected_mode = ra_play_mode;
-	context.session_state = ra_session_state;
+	context.session_state = GetRaSessionState();
 	return context;
 }
 
@@ -1985,28 +1978,22 @@ void App::BeginRaSessionForMedia(const std::string& md5, int64_t game_id)
 		return;
 	}
 
+	const auto sync_state = ra_service->LibrarySyncSnapshot().state;
 	StopRaSession();
 	if (ra_overlay != NULL) {
 		ra_overlay->ClearLastSubmissionError();
 	}
-	ra_session_state = Xm8Ra::TransitionRaSession(ra_session_state,
-		Xm8Ra::RaSessionSignal::BeginLaunch);
+	ra_service->StartSessionLaunch(md5, game_id);
 	ra_launch_started_ticks = SDL_GetTicks();
 	ra_known_hashes_retry = true;
 	ApplyRaOnlineRestrictions();
 	if (audio != NULL) CtrlAudio();
-	if (ra_service != NULL) {
-		const Xm8Ra::RaLibrarySyncState sync_state =
-			ra_service->LibrarySyncSnapshot().state;
-		if (sync_state == Xm8Ra::RaLibrarySyncState::PendingHashes ||
-			sync_state == Xm8Ra::RaLibrarySyncState::PendingTitles ||
-			sync_state == Xm8Ra::RaLibrarySyncState::PendingProgress) {
-			ra_library_sync_started_for_login = false;
-		}
-		ra_service->UnloadGame();
-		ra_service->SetHardcoreEnabled(
-			ra_play_mode == Xm8Ra::RaPlayMode::Hardcore);
+	if (sync_state == Xm8Ra::RaLibrarySyncState::PendingHashes ||
+		sync_state == Xm8Ra::RaLibrarySyncState::PendingTitles ||
+		sync_state == Xm8Ra::RaLibrarySyncState::PendingProgress) {
+		ra_library_sync_started_for_login = false;
 	}
+	ra_service->SetHardcoreEnabled(ra_play_mode == Xm8Ra::RaPlayMode::Hardcore);
 	// A new launch is a single retry boundary. If an older login is still
 	// pending, let its callback finish before starting the replacement login.
 	ra_saved_login_retry_for_launch = true;
@@ -2019,10 +2006,6 @@ void App::BeginRaSessionForMedia(const std::string& md5, int64_t game_id)
 		"in" : "failed";
 	ra_menu_status.Set(Xm8Ra::RaMenuStatusState::PendingGame,
 		md5.substr(0, 8) + " " + login_text);
-	ra_pending_game_hash = md5;
-	ra_pending_library_game_id = game_id;
-	ra_loaded_library_game_id = 0;
-	ra_loaded_game_hash.clear();
 	ra_leaderboard_scoreboards.clear();
 	RefreshRaAchievementsOverlay();
 	RefreshRaLeaderboardsOverlay();
@@ -2031,7 +2014,7 @@ void App::BeginRaSessionForMedia(const std::string& md5, int64_t game_id)
 void App::RetryRaSavedLoginForLaunch()
 {
 	if (!ra_saved_login_retry_for_launch || ra_service == NULL ||
-		ra_session_state != Xm8Ra::RaSessionState::Starting) return;
+		GetRaSessionState() != Xm8Ra::RaSessionState::Starting) return;
 	const auto login = ra_service->LoginSnapshot();
 	if (login.state == Xm8Ra::RaLoginState::LoginPending) return;
 	ra_saved_login_retry_for_launch = false;
@@ -2051,38 +2034,35 @@ void App::RetryRaSavedLoginForLaunch()
 void App::ActivateRaLoadedGame()
 {
 	const auto game = ra_service->GameSessionSnapshot();
-	ra_session_state = Xm8Ra::TransitionRaSession(ra_session_state,
-		Xm8Ra::RaSessionSignal::LaunchSucceeded);
-	ra_loaded_library_game_id = ra_pending_library_game_id;
-	if (ra_pending_library_game_id > 0 && ra_library != NULL) {
+	ra_service->CommitLoadedSession();
+	int64_t library_game_id = game.library_game_id;
+	if (library_game_id > 0 && ra_library != NULL) {
 		std::string error;
 		std::vector<Xm8Ra::RaLibraryGameListItem> registered_games;
 		bool updated = ra_library->ListGames(&registered_games, &error);
 		if (updated) {
 			for (const auto& registered : registered_games) {
 				if (registered.ra_game_id != game.game_id ||
-					registered.game_id == ra_pending_library_game_id) continue;
+					registered.game_id == library_game_id) continue;
 				// Separate D88 imports may resolve to the same RA title.
 				// Reuse its Library identity before the unique RA-ID update.
 				updated = ra_library->MergeGameMedia(registered.game_id,
-					ra_pending_library_game_id, &error);
+					library_game_id, &error);
 				if (updated) {
-					ra_pending_library_game_id = registered.game_id;
-					ra_loaded_library_game_id = registered.game_id;
+					library_game_id = registered.game_id;
+					ra_service->SetSessionLibraryGame(library_game_id);
 					updated = RememberRaLaunchPairForMountedDisks(&error);
 				}
 				break;
 			}
 		}
 		if (!updated || !ra_library->MarkGameIdentified(
-			ra_pending_library_game_id, game.game_id, game.title,
+			library_game_id, game.game_id, game.title,
 			game.badge_url, &error)) {
 			AddRaNotice("RA: library update failed");
 		}
 	}
 	ra_menu_status.Set(Xm8Ra::RaMenuStatusState::ActiveGame, game.title);
-	ra_pending_game_hash.clear();
-	ra_pending_library_game_id = 0;
 	const std::string mode = IsRaHardcoreActive() ?
 		"RA: Hardcore - " : "RA: Casual - ";
 	AddRaNotice(mode + (game.title.empty() ? "identified" : game.title));
@@ -2093,7 +2073,7 @@ void App::ActivateRaLoadedGame()
 void App::BeginRaSessionForMountedDrive1()
 {
 	if (!ra_mode_enabled || ra_service == NULL || diskmgr[0] == NULL ||
-		!diskmgr[0]->IsOpen() || !ra_pending_game_hash.empty()) {
+		!diskmgr[0]->IsOpen() || GetRaSessionState() == Xm8Ra::RaSessionState::Starting) {
 		return;
 	}
 
@@ -2107,9 +2087,8 @@ void App::BeginRaSessionForMountedDrive1()
 	}
 
 	const std::string& hash = media.ra_hash;
-	if (ra_loaded_game_hash == hash &&
-		ra_service->GameSessionSnapshot().state ==
-			Xm8Ra::RaGameSessionState::Loaded) {
+	const auto session = ra_service->GameSessionSnapshot();
+	if (session.hash == hash && session.state == Xm8Ra::RaGameSessionState::Loaded) {
 		return;
 	}
 	int64_t game_id = 0;
@@ -2155,7 +2134,7 @@ void App::ProcessRaEmulationFrame()
 {
 	ra_pause_request_gate.AdvanceFrame();
 	if (!ra_mode_enabled ||
-		!Xm8Ra::IsRaSessionEvaluating(ra_session_state) ||
+		!Xm8Ra::IsRaSessionEvaluating(GetRaSessionState()) ||
 		ra_service == NULL) {
 		return;
 	}
@@ -2230,10 +2209,9 @@ void App::ProcessRaService(bool emulation_idle)
 		}
 		else if (login_after_drain.state == Xm8Ra::RaLoginState::LoggedIn &&
 			game_after_drain.state != Xm8Ra::RaGameSessionState::Loaded) {
-			if (ra_session_state == Xm8Ra::RaSessionState::Starting &&
-				!ra_pending_game_hash.empty()) {
+			if (GetRaSessionState() == Xm8Ra::RaSessionState::Starting) {
 				ra_menu_status.Set(Xm8Ra::RaMenuStatusState::PendingGame,
-					ra_pending_game_hash.substr(0, 8) + " in");
+					game_after_drain.hash.substr(0, 8) + " in");
 			}
 			else {
 				const std::string name = login_after_drain.display_name.empty() ?
@@ -2265,8 +2243,8 @@ void App::ProcessRaService(bool emulation_idle)
 			// offline session for lack of saved credentials. Start the mounted
 			// game now; Hardcore must receive a fresh cold boot because the VM
 			// may have run while the login overlay was open.
-			if ((ra_session_state == Xm8Ra::RaSessionState::Ready ||
-				ra_session_state == Xm8Ra::RaSessionState::Offline) &&
+			if ((GetRaSessionState() == Xm8Ra::RaSessionState::Ready ||
+				GetRaSessionState() == Xm8Ra::RaSessionState::Offline) &&
 				diskmgr[0] != NULL && diskmgr[0]->IsOpen()) {
 				if (Xm8Ra::MustResetWhenEnablingRa(ra_play_mode)) {
 					NormalSpeed();
@@ -2298,8 +2276,7 @@ void App::ProcessRaService(bool emulation_idle)
 		}
 	}
 
-	if (ra_session_state == Xm8Ra::RaSessionState::Starting &&
-		!ra_pending_game_hash.empty()) {
+	if (GetRaSessionState() == Xm8Ra::RaSessionState::Starting) {
 		const Xm8Ra::RaLoginSnapshot login = ra_service->LoginSnapshot();
 		const Xm8Ra::RaGameSessionSnapshot game =
 			ra_service->GameSessionSnapshot();
@@ -2332,10 +2309,8 @@ void App::ProcessRaService(bool emulation_idle)
 			}
 			else if (unlock_sync.state == Xm8Ra::RaUnlockSyncState::Succeeded) {
 				std::string error;
-				if (ra_service->BeginLoadGameByHash(ra_pending_game_hash,
-					&error)) {
-				ra_loaded_game_hash = ra_pending_game_hash;
-				menu->UpdateRaStatus();
+				if (ra_service->BeginLoadGameByHash(game.hash, &error)) {
+					menu->UpdateRaStatus();
 				}
 				else {
 					FailRaPendingLaunch("game load failed");
@@ -2354,7 +2329,7 @@ void App::ProcessRaService(bool emulation_idle)
 		}
 	}
 
-	if (!Xm8Ra::IsRaSessionOffline(ra_session_state) &&
+	if (!Xm8Ra::IsRaSessionOffline(GetRaSessionState()) &&
 		(emulation_idle ||
 		ra_service->GameSessionSnapshot().state !=
 			Xm8Ra::RaGameSessionState::Loaded)) {
@@ -2394,26 +2369,19 @@ void App::ProcessRaConnectivity()
 	}
 	const Xm8Ra::RaReachabilityTransition transition =
 		ra_connectivity_tracker.Observe(ra_connectivity_monitor->Poll());
-	if (!transition.has_signal) {
+	const bool disconnected = transition.signal == Xm8Ra::RaSessionSignal::Disconnected;
+	if (!transition.has_signal || ra_service == NULL ||
+		!ra_service->SetSessionDisconnected(disconnected)) {
 		return;
 	}
-	const Xm8Ra::RaSessionState previous = ra_session_state;
-	ra_session_state = Xm8Ra::TransitionRaSession(ra_session_state,
-		transition.signal);
-	if (ra_session_state == previous) {
-		return;
-	}
-	if (transition.signal == Xm8Ra::RaSessionSignal::Reconnected &&
-		ra_service != NULL && ra_service->LoginSnapshot().state ==
+	if (!disconnected && ra_service->LoginSnapshot().state ==
 			Xm8Ra::RaLoginState::LoggedIn &&
 		ra_service->UnlockSyncSnapshot().state !=
 			Xm8Ra::RaUnlockSyncState::Pending) {
 		ra_unlock_retry_backoff.RequestImmediate(SDL_GetTicks());
 	}
-	SetRaMenuStatusForConnectivity(
-		transition.signal == Xm8Ra::RaSessionSignal::Disconnected);
-	AddRaNotice(transition.signal == Xm8Ra::RaSessionSignal::Disconnected ?
-		"RA: disconnected" : "RA: reconnected");
+	SetRaMenuStatusForConnectivity(disconnected);
+	AddRaNotice(disconnected ? "RA: disconnected" : "RA: reconnected");
 	menu->UpdateRaStatus();
 }
 
@@ -2705,16 +2673,11 @@ void App::AddRaEventsAsNotices(const std::vector<Xm8Ra::RaEvent>& events)
 		}
 		if (event.type == Xm8Ra::RaEventType::Disconnected ||
 			event.type == Xm8Ra::RaEventType::Reconnected) {
-			const Xm8Ra::RaSessionState previous = ra_session_state;
-			ra_session_state = Xm8Ra::TransitionRaSession(ra_session_state,
-				event.type == Xm8Ra::RaEventType::Disconnected ?
-				Xm8Ra::RaSessionSignal::Disconnected :
-				Xm8Ra::RaSessionSignal::Reconnected);
-			if (ra_session_state == previous) {
+			const bool disconnected = event.type == Xm8Ra::RaEventType::Disconnected;
+			if (ra_service == NULL || !ra_service->SetSessionDisconnected(disconnected)) {
 				continue;
 			}
-			SetRaMenuStatusForConnectivity(
-				event.type == Xm8Ra::RaEventType::Disconnected);
+			SetRaMenuStatusForConnectivity(disconnected);
 			session_state_changed = true;
 		}
 		if (event.type == Xm8Ra::RaEventType::LeaderboardScoreboard &&
@@ -2726,7 +2689,7 @@ void App::AddRaEventsAsNotices(const std::vector<Xm8Ra::RaEvent>& events)
 		if (event.type == Xm8Ra::RaEventType::ServerError) {
 			ra_overlay->SetLastSubmissionError(
 				RaSubmissionErrorText(event.server_error));
-			if (ra_session_state == Xm8Ra::RaSessionState::Ready) {
+			if (GetRaSessionState() == Xm8Ra::RaSessionState::Ready) {
 				ra_menu_status.Set(Xm8Ra::RaMenuStatusState::SubmissionError,
 					RaSubmissionErrorText(event.server_error));
 			}
@@ -2903,7 +2866,8 @@ bool App::HandleRaOverlayAction(Xm8Ra::RaOverlayAction action)
 		int64_t game_id = 0;
 		std::string error;
 		Xm8Ra::RaGameConflictInfo resolved;
-		if (ra_loaded_library_game_id != 0) {
+		if (ra_service != NULL && Xm8Ra::IsRaSessionEvaluating(GetRaSessionState()) &&
+			ra_service->GameSessionSnapshot().library_game_id != 0) {
 			error = "stop the current library game before resolving media";
 		}
 		else if (ra_overlay == NULL || ra_library == NULL ||
@@ -4659,10 +4623,6 @@ void App::Deinit()
 	ra_saved_login_started = false;
 	ra_manual_login_started = false;
 	StopRaSession();
-	ra_pending_game_hash.clear();
-	ra_pending_library_game_id = 0;
-	ra_loaded_library_game_id = 0;
-	ra_loaded_game_hash.clear();
 	ra_leaderboard_scoreboards.clear();
 #endif
 
@@ -6041,8 +6001,8 @@ void App::FinishDroppedDiskOpen()
 	// identification while resetting the VM.
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
 	const Xm8Ra::RaDroppedResetAction reset_action =
-		Xm8Ra::PlanDroppedReset(Xm8Ra::IsRaSessionOffline(ra_session_state),
-			!ra_pending_game_hash.empty());
+		Xm8Ra::PlanDroppedReset(Xm8Ra::IsRaSessionOffline(GetRaSessionState()),
+			GetRaSessionState() == Xm8Ra::RaSessionState::Starting);
 	if (reset_action ==
 		Xm8Ra::RaDroppedResetAction::ResetVmPreservingPendingLaunch) {
 		LockVM();
@@ -6401,14 +6361,7 @@ void App::ChangeSystemInternal(bool load, bool preserve_ra_session)
 
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
 	if (!preserve_ra_session) {
-		if (ra_service != NULL) {
-			ra_service->UnloadGame();
-		}
 		StopRaSession();
-		ra_pending_game_hash.clear();
-		ra_pending_library_game_id = 0;
-		ra_loaded_library_game_id = 0;
-		ra_loaded_game_hash.clear();
 		ra_leaderboard_scoreboards.clear();
 	}
 #else
@@ -6573,7 +6526,7 @@ void App::Reset()
 	// The running game keeps its session across a reset only while one of
 	// its disks is still in Drive 1. An empty Drive 1 ends the session.
 	const bool preserve_ra_session = ra_mode_enabled && ra_service != NULL &&
-		Xm8Ra::IsRaSessionEvaluating(ra_session_state) &&
+		Xm8Ra::IsRaSessionEvaluating(GetRaSessionState()) &&
 		ra_service->GameSessionSnapshot().state ==
 			Xm8Ra::RaGameSessionState::Loaded &&
 		diskmgr[0] != NULL && diskmgr[0]->IsOpen();
@@ -6590,12 +6543,7 @@ void App::Reset()
 		ra_service->ResetProgress();
 	}
 	else {
-		if (ra_service != NULL) ra_service->UnloadGame();
 		StopRaSession();
-		ra_pending_game_hash.clear();
-		ra_pending_library_game_id = 0;
-		ra_loaded_library_game_id = 0;
-		ra_loaded_game_hash.clear();
 		ra_leaderboard_scoreboards.clear();
 		RefreshRaAchievementsOverlay();
 		RefreshRaLeaderboardsOverlay();
@@ -6718,7 +6666,7 @@ bool App::GetStateTime(int slot, cur_time_t *cur_time)
 		std::string path;
 		std::string error;
 		const Xm8Ra::RaStateMode mode =
-			Xm8Ra::IsRaSessionOffline(ra_session_state) ?
+			Xm8Ra::IsRaSessionOffline(GetRaSessionState()) ?
 			Xm8Ra::RaStateMode::Offline : (IsRaHardcoreActive() ?
 			Xm8Ra::RaStateMode::HardcoreDebug : Xm8Ra::RaStateMode::Casual);
 		return GetRaStateContext(slot, mode, &expected, &path, &error) &&
@@ -6812,14 +6760,14 @@ bool App::GetRaStateContext(int slot, Xm8Ra::RaStateMode requested_mode,
 	context.anchor_md5 = anchor_md5;
 	context.rcheevos_version = Xm8RaBuildInfo::RcheevosVersion();
 	if (requested_mode == Xm8Ra::RaStateMode::Offline &&
-		Xm8Ra::IsRaSessionOffline(ra_session_state)) {
+		Xm8Ra::IsRaSessionOffline(GetRaSessionState())) {
 		context.mode = Xm8Ra::RaStateMode::Offline;
 		context.game_id = 0;
 		context.active_media_hash.clear();
 	}
 	else if ((requested_mode == Xm8Ra::RaStateMode::Casual ||
 		requested_mode == Xm8Ra::RaStateMode::HardcoreDebug) &&
-		Xm8Ra::IsRaSessionEvaluating(ra_session_state) &&
+		Xm8Ra::IsRaSessionEvaluating(GetRaSessionState()) &&
 		ra_service != nullptr &&
 		ra_service->GameSessionSnapshot().state ==
 			Xm8Ra::RaGameSessionState::Loaded) {
@@ -6849,7 +6797,7 @@ bool App::SaveRaState(int slot)
 	std::string path;
 	std::string error;
 	const Xm8Ra::RaStateMode mode =
-		Xm8Ra::IsRaSessionOffline(ra_session_state) ?
+		Xm8Ra::IsRaSessionOffline(GetRaSessionState()) ?
 		Xm8Ra::RaStateMode::Offline : (IsRaHardcoreActive() ?
 		Xm8Ra::RaStateMode::HardcoreDebug : Xm8Ra::RaStateMode::Casual);
 	LockVM();
@@ -6915,7 +6863,7 @@ bool App::LoadRaState(int slot, bool hardcore_debug)
 	}
 	const Xm8Ra::RaStateMode mode = hardcore_debug ?
 		Xm8Ra::RaStateMode::HardcoreDebug :
-		(Xm8Ra::IsRaSessionOffline(ra_session_state) ?
+		(Xm8Ra::IsRaSessionOffline(GetRaSessionState()) ?
 			Xm8Ra::RaStateMode::Offline : Xm8Ra::RaStateMode::Casual);
 	LockVM();
 	if (!GetRaStateContext(slot, mode, &expected, &path, &error)) {
@@ -7071,7 +7019,7 @@ bool App::CheckRaStateAvailability(bool save, bool hardcore_debug)
 	std::string error;
 	const Xm8Ra::RaStateMode mode = hardcore_debug ?
 		Xm8Ra::RaStateMode::HardcoreDebug :
-		(Xm8Ra::IsRaSessionOffline(ra_session_state) ?
+		(Xm8Ra::IsRaSessionOffline(GetRaSessionState()) ?
 			Xm8Ra::RaStateMode::Offline : Xm8Ra::RaStateMode::Casual);
 	if (!GetRaStateContext(0, mode, &expected, &path, &error)) {
 		AddRaNotice("RA: state unavailable - " + error);
@@ -7125,14 +7073,7 @@ bool App::ToggleRaMode()
 	ra_saved_login_started = false;
 	ra_manual_login_started = false;
 	ra_library_sync_started_for_login = false;
-	ra_pending_game_hash.clear();
-	ra_pending_library_game_id = 0;
-	ra_loaded_library_game_id = 0;
-	ra_loaded_game_hash.clear();
 	ra_leaderboard_scoreboards.clear();
-	if (ra_service != NULL) {
-		ra_service->UnloadGame();
-	}
 	// An original image and its RA working copy may hold different saves, so
 	// a mounted disk is never carried across the mode switch. Both modes
 	// start from empty drives and a cold VM.
@@ -7178,7 +7119,6 @@ bool App::ToggleRaPlayMode()
 			}
 		}
 		else {
-			if (ra_service != NULL) ra_service->UnloadGame();
 			StopRaSession();
 			NormalSpeed();
 			LockVM();
@@ -7569,7 +7509,7 @@ Xm8Ra::RaOverlayAchievementListSnapshot App::MakeRaAchievementsOverlaySnapshot()
 		overlay_snapshot.has_achievements =
 			service_snapshot.has_achievements;
 		overlay_snapshot.game_title = service_snapshot.game_title;
-		if (Xm8Ra::IsRaSessionOffline(ra_session_state)) {
+		if (Xm8Ra::IsRaSessionOffline(GetRaSessionState())) {
 			overlay_snapshot.status_message = "RA offline for this session";
 		}
 		else if (!service_snapshot.game_loaded) {
@@ -7619,7 +7559,7 @@ Xm8Ra::RaOverlayLeaderboardListSnapshot App::MakeRaLeaderboardsOverlaySnapshot()
 			ra_service->LeaderboardEntriesSnapshot();
 		overlay_snapshot.game_loaded = service_snapshot.game_loaded;
 		overlay_snapshot.game_title = service_snapshot.game_title;
-		if (Xm8Ra::IsRaSessionOffline(ra_session_state)) {
+		if (Xm8Ra::IsRaSessionOffline(GetRaSessionState())) {
 			overlay_snapshot.status_message = "RA offline for this session";
 		}
 		else if (!service_snapshot.game_loaded) {
@@ -7926,13 +7866,6 @@ bool App::LaunchRaLibraryGame(int64_t game_id, std::string *error)
 	upd1990a->resync();
 	UnlockVM();
 
-	if (ra_service != NULL) {
-		ra_service->UnloadGame();
-	}
-	ra_pending_game_hash.clear();
-	ra_pending_library_game_id = 0;
-	ra_loaded_library_game_id = 0;
-	ra_loaded_game_hash.clear();
 	ra_leaderboard_scoreboards.clear();
 	if (force_offline_launch) {
 		EnterRaOfflineSession("network unavailable");
@@ -8183,17 +8116,11 @@ bool App::LogoutRa(bool delete_pending)
 	if (ra_service != NULL) {
 		logout_succeeded = ra_service->Logout(delete_pending, &logout_error);
 	}
-	ra_session_state = Xm8Ra::TransitionRaSession(ra_session_state,
-		Xm8Ra::RaSessionSignal::SessionInvalidated);
 	RestoreRaSessionOverrides();
 	if (audio != NULL) CtrlAudio();
 	ra_saved_login_started = false;
 	ra_manual_login_started = false;
 	ra_library_sync_started_for_login = false;
-	ra_pending_game_hash.clear();
-	ra_pending_library_game_id = 0;
-	ra_loaded_library_game_id = 0;
-	ra_loaded_game_hash.clear();
 	ra_menu_status.Set(ra_mode_enabled ? Xm8Ra::RaMenuStatusState::Enabled :
 		Xm8Ra::RaMenuStatusState::Disabled);
 	ra_leaderboard_scoreboards.clear();

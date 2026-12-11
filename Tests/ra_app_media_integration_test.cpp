@@ -155,7 +155,7 @@ public:
     int64_t ActiveGameId() const { return app.ra_service->GameSessionSnapshot().game_id; }
     std::string ActiveHash() const { return app.ra_service->GameSessionSnapshot().hash; }
     std::string MediaRoot() const { return app.ra_library->MediaRoot(); }
-    int64_t LibraryGame() const { return app.ra_loaded_library_game_id; }
+    int64_t LibraryGame() const { return app.ra_service->GameSessionSnapshot().library_game_id; }
     // The Library game which owns the working copy of a source file.
     int64_t MediaLibraryGame(const std::string& source)
     {
@@ -199,12 +199,12 @@ public:
     void Disconnect()
     {
         const auto transition = app.ra_connectivity_tracker.Observe(Xm8Ra::RaReachabilityState::Unreachable);
-        if (transition.has_signal) app.ra_session_state = Xm8Ra::TransitionRaSession(app.ra_session_state,transition.signal);
+        if (transition.has_signal) app.ra_service->SetSessionDisconnected(true);
     }
     void Reconnect()
     {
         const auto transition = app.ra_connectivity_tracker.Observe(Xm8Ra::RaReachabilityState::Reachable);
-        if (transition.has_signal) app.ra_session_state = Xm8Ra::TransitionRaSession(app.ra_session_state,transition.signal);
+        if (transition.has_signal) app.ra_service->SetSessionDisconnected(false);
     }
     void ShowDrive(int drive)
     {
@@ -360,7 +360,7 @@ public:
             Tick();
         }
     }
-    Xm8Ra::RaSessionState Session() const { return app.ra_session_state; }
+    Xm8Ra::RaSessionState Session() const { return app.ra_service->SessionState(); }
     int Resets() const { Require(resets->calls % 2 == 0, "whole VM resets"); return resets->calls / 2; }
     void Expect(int drive, const std::string& source, int bank)
     {
@@ -928,11 +928,18 @@ int main(int, char **)
         Require(f.app.OpenDiskFromMenu({triple,0,0},&error),error);
         for (int i=0;i<4;++i) f.Tick(); // RA never answers.
         Require(f.Session()==Starting, "identification waits for RA");
+        Require(!f.ActiveHash().empty() && f.LibraryGame() > 0,
+            "the service holds the selected identity while identification waits");
         Require(!f.app.OpenDiskFromMenu({third,0,0},&error), "Drive 1 cannot be replaced while it is identified");
         Require(f.app.OpenDiskFromMenu({second,1,0},&error), error); // Drive 2 stays free.
         f.ExpireLaunchDeadline();
         f.Tick();
         Require(f.Session()==Offline, "an unanswered launch gives up after the deadline");
+        Require(f.ActiveHash().empty() && f.LibraryGame() == 0,
+            "an expired launch clears the service's pending identity");
+        f.Pump(true);
+        Require(f.Session() == Offline && f.ActiveHash().empty() && f.LibraryGame() == 0,
+            "a response to the expired launch cannot restore the session identity");
         f.Expect(0,triple,0); f.Expect(1,second,0);
         Require(f.Resets()==resets+1, "the game still boots exactly once");
     }
@@ -966,6 +973,8 @@ int main(int, char **)
         f.app.Reset();
         f.Tick();
         Require(f.Session() == Ready, "a reset with an empty Drive 1 ends the session");
+        Require(f.ActiveHash().empty() && f.LibraryGame() == 0,
+            "stopping a session clears the service's media and Library identity");
     }
     // A two-file exchange during a running game: the invalid request changes
     // nothing; the valid one mounts both drives at once.
