@@ -793,12 +793,13 @@ public class XM8 extends SDLActivity {
         try {
             String text = getSharedPreferences(RA_CREDENTIALS, MODE_PRIVATE)
                     .getString(raCredentialName(username), null);
-            if (text == null) return null;
+            if (text == null) return new byte[0];
             byte[] blob = Base64.decode(text, Base64.NO_WRAP);
             if (blob.length <= 12) return null;
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, raCredentialKey(), new GCMParameterSpec(128, blob, 0, 12));
-            return cipher.doFinal(blob, 12, blob.length - 12);
+            byte[] token = cipher.doFinal(blob, 12, blob.length - 12);
+            return token.length > 0 ? token : null;
         } catch (Exception e) { return null; }
     }
 

@@ -51,11 +51,12 @@ public:
     bool available = false;
     mutable int loads = 0;
     bool Save(const Xm8Ra::RaCredentials&, std::string*) override { return true; }
-    bool Load(Xm8Ra::RaCredentials* value, std::string*) const override {
+    Xm8Ra::RaCredentialRead Read(Xm8Ra::RaCredentials* value, std::string*,
+        const std::string&) const override {
         ++loads;
-        if (!available) return false;
+        if (!available) return Xm8Ra::RaCredentialRead::Missing;
         *value = {"fixture", "fixture-token"};
-        return true;
+        return Xm8Ra::RaCredentialRead::Loaded;
     }
     bool Delete(std::string*) override { available = false; return true; }
     void ClearSecret(Xm8Ra::RaCredentials* value) const override { *value = {}; }
