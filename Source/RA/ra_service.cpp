@@ -369,15 +369,6 @@ struct RaService::PendingLeaderboardContext {
 	void *callback_data = nullptr;
 };
 
-struct RaService::PendingSyncContext {
-	RaService *service = nullptr;
-	int64_t record_id = 0;
-	uint32_t achievement_id = 0;
-	uint64_t request_id = 0;
-	uint64_t generation = 0;
-	std::string account;
-};
-
 RaService::RaService(RaServiceOptions options)
 	: http_client_(std::move(options.http_client)),
 	  credentials_(std::move(options.credentials_store)),
@@ -516,11 +507,7 @@ bool RaService::BeginPendingUnlockSync(std::string *error)
 	// Retire that rcheevos callback first so only the durable outbox owns the
 	// retry and the same record cannot have two active HTTP callbacks.
 	CancelPendingAwardRequests();
-	CancelPendingUnlockSyncRequests();
-	++pending_unlock_sync_generation_;
-	unlock_sync_ = RaUnlockSyncSnapshot();
-	pending_unlock_sync_records_.clear();
-	pending_unlock_sync_offset_ = 0;
+	InvalidatePendingUnlockSync();
 	if (login_.state != RaLoginState::LoggedIn || pending_unlock_store_ == nullptr) {
 		unlock_sync_.state = RaUnlockSyncState::Failed;
 		unlock_sync_.message = "pending unlock store is unavailable";
@@ -668,111 +655,17 @@ void RaService::StartNextPendingUnlock()
 		unlock_sync_.message = rc_error_str(result);
 		return;
 	}
-	PendingSyncContext *context = new PendingSyncContext();
-	context->service = this;
-	context->record_id = record.id;
-	context->achievement_id = record.achievement_id;
-	context->generation = pending_unlock_sync_generation_;
-	context->account = record.account;
-	context->request_id = http_bridge_->BeginServerCall(
-		&request, PendingSyncCallback, context);
+	const bool started = SendAward(&request, record);
 	rc_api_destroy_request(&request);
-	if (context->request_id == 0) {
-		delete context;
+	if (!started) {
 		unlock_sync_.state = RaUnlockSyncState::Failed;
 		unlock_sync_.message = "pending unlock HTTP request did not start";
-		return;
-	}
-	pending_unlock_sync_requests_[context->request_id] = context;
-}
-
-void RC_CCONV RaService::PendingSyncCallback(
-	const rc_api_server_response_t *server_response, void *userdata)
-{
-	std::unique_ptr<PendingSyncContext> context(
-		static_cast<PendingSyncContext *>(userdata));
-	if (context == nullptr || context->service == nullptr) return;
-	RaService *service = context->service;
-	auto pending = service->pending_unlock_sync_requests_.find(
-		context->request_id);
-	if (pending != service->pending_unlock_sync_requests_.end() &&
-		pending->second == context.get()) {
-		service->pending_unlock_sync_requests_.erase(pending);
-	}
-	if (context->generation != service->pending_unlock_sync_generation_ ||
-		context->account != service->login_.username) {
-		return;
-	}
-	rc_api_award_achievement_response_t response = {};
-	const int result = rc_api_process_award_achievement_server_response(
-		&response, server_response);
-	std::string store_error;
-	const bool already_awarded = IsAlreadyAwardedResponse(response);
-	const bool matching_success = IsSuccessfulHttpResponse(server_response) &&
-		result == RC_OK && response.response.succeeded &&
-		(already_awarded ||
-		response.awarded_achievement_id == context->achievement_id);
-	if (matching_success &&
-		service->pending_unlock_store_->RemovePendingUnlock(
-			context->record_id, &store_error)) {
-		++service->pending_unlock_sync_offset_;
-		service->unlock_sync_.remaining = service->pending_unlock_sync_records_.size() -
-			service->pending_unlock_sync_offset_;
-		rc_api_destroy_award_achievement_response(&response);
-		service->StartNextPendingUnlock();
-		return;
-	}
-	const bool mismatched_success = result == RC_OK &&
-		response.response.succeeded && !matching_success;
-	std::string message = !store_error.empty() ? store_error :
-		(mismatched_success ? "award response achievement ID mismatch" :
-		(response.response.error_message != nullptr ? response.response.error_message :
-			rc_error_str(result)));
-	const RaPendingUnlockStatus status = mismatched_success ?
-		RaPendingUnlockStatus::Held :
-		(response.response.error_message != nullptr ?
-			(IsRetryableSubmissionResponse(server_response) ?
-				RaPendingUnlockStatus::Pending : RaPendingUnlockStatus::Held) :
-			RaPendingUnlockStatus::Pending);
-	const bool attempt_recorded =
-		service->pending_unlock_store_->MarkPendingUnlockAttempt(
-			context->record_id, status, message, &store_error);
-	if (!attempt_recorded) {
-		if (store_error.empty()) {
-			store_error = "pending unlock attempt could not be recorded";
-		}
-		service->integrity_failure_ = store_error;
-		message = store_error;
-	}
-	rc_api_destroy_award_achievement_response(&response);
-	if (!attempt_recorded) {
-		service->unlock_sync_.state = RaUnlockSyncState::Failed;
-		service->unlock_sync_.message = message;
-	}
-	else if (status == RaPendingUnlockStatus::Pending) {
-		// Retryable: stop this batch and let the application schedule the
-		// next attempt.
-		const size_t held = service->unlock_sync_.held;
-		service->unlock_sync_ = RaUnlockSyncSnapshot();
-		service->unlock_sync_.held = held;
-		service->unlock_sync_.message = message;
-	}
-	else {
-		// Refused for good: the record is set aside and the rest of the
-		// batch continues.
-		++service->unlock_sync_.held;
-		++service->pending_unlock_sync_offset_;
-		service->unlock_sync_.remaining =
-			service->pending_unlock_sync_records_.size() -
-			service->pending_unlock_sync_offset_;
-		service->StartNextPendingUnlock();
 	}
 }
 
 void RaService::InvalidatePendingUnlockSync()
 {
 	CancelPendingUnlockSyncRequests();
-	++pending_unlock_sync_generation_;
 	unlock_sync_ = RaUnlockSyncSnapshot();
 	pending_unlock_sync_records_.clear();
 	pending_unlock_sync_offset_ = 0;
@@ -793,7 +686,7 @@ bool RaService::BeginLoadGameByHash(const std::string& hash, std::string *error)
 		return false;
 	}
 	if (unlock_sync_.state != RaUnlockSyncState::Succeeded ||
-		unlock_sync_.remaining != 0 || !pending_unlock_sync_requests_.empty() ||
+		unlock_sync_.remaining != 0 || pending_unlock_sync_request_ != nullptr ||
 		!pending_award_requests_.empty()) {
 		if (error != nullptr) {
 			*error = "pending unlock sync must succeed before loading a game";
@@ -1703,9 +1596,8 @@ bool RaService::InterceptAwardRequest(const rc_api_request_t *request,
 	const int64_t now = static_cast<int64_t>(std::time(nullptr));
 	record.unlocked_at = now - std::min<int64_t>(seconds_since_unlock, now - 1);
 	record.mac = ComputeRaPendingUnlockMac(user->token, record);
-	int64_t record_id = 0;
 	std::string error;
-	if (!pending_unlock_store_->EnqueuePendingUnlock(record, &record_id, &error)) {
+	if (!pending_unlock_store_->EnqueuePendingUnlock(record, &record.id, &error)) {
 		integrity_failure_ = error.empty() ?
 			"pending unlock storage failed" : error;
 		CompleteSubmissionCallback(callback, callback_data,
@@ -1713,22 +1605,39 @@ bool RaService::InterceptAwardRequest(const rc_api_request_t *request,
 		return true;
 	}
 
-	PendingAwardContext *context = new PendingAwardContext();
+	if (!SendAward(request, record, callback, callback_data)) {
+		CompleteSubmissionCallback(callback, callback_data,
+			"Achievement submission retained for later synchronization");
+	}
+	return true;
+}
+
+bool RaService::SendAward(const rc_api_request_t *request,
+	const RaPendingUnlockRecord& record, rc_client_server_callback_t callback,
+	void *callback_data)
+{
+	if (http_bridge_ == nullptr || http_client_ == nullptr ||
+		request == nullptr || request->url == nullptr) {
+		return false;
+	}
+	auto context = std::make_unique<PendingAwardContext>();
 	context->service = this;
-	context->record_id = record_id;
-	context->achievement_id = achievement_id;
+	context->record_id = record.id;
+	context->achievement_id = record.achievement_id;
 	context->generation = http_bridge_->CurrentGeneration();
 	context->account = record.account;
 	context->callback = callback;
 	context->callback_data = callback_data;
-	const uint64_t request_id = http_bridge_->BeginServerCall(
-		request, PendingAwardCallback, context);
-	context->request_id = request_id;
-	if (context->request_id == 0) {
-		delete context;
-		return true;
+	const uint64_t id = http_bridge_->BeginServerCall(
+		request, PendingAwardCallback, context.get());
+	if (id == 0) return false;
+	context->request_id = id;
+	if (callback != nullptr) {
+		pending_award_requests_[id] = context.release();
 	}
-	pending_award_requests_[context->request_id] = context;
+	else {
+		pending_unlock_sync_request_ = context.release();
+	}
 	return true;
 }
 
@@ -1897,13 +1806,9 @@ void RaService::CancelPendingLeaderboardRequests()
 
 void RaService::CancelPendingUnlockSyncRequests()
 {
-	while (!pending_unlock_sync_requests_.empty()) {
-		auto pending = pending_unlock_sync_requests_.begin();
-		std::unique_ptr<PendingSyncContext> context(pending->second);
-		const uint64_t request_id = pending->first;
-		pending_unlock_sync_requests_.erase(pending);
-		if (http_bridge_ != nullptr) http_bridge_->Abandon(request_id);
-	}
+	std::unique_ptr<PendingAwardContext> context(pending_unlock_sync_request_);
+	pending_unlock_sync_request_ = nullptr;
+	if (context && http_bridge_ != nullptr) http_bridge_->Abandon(context->request_id);
 }
 
 void RC_CCONV RaService::PendingLeaderboardCallback(
@@ -1959,66 +1864,73 @@ void RC_CCONV RaService::PendingAwardCallback(
 		static_cast<PendingAwardContext *>(userdata));
 	if (context == nullptr || context->service == nullptr) return;
 	RaService *service = context->service;
-	auto pending = service->pending_award_requests_.find(context->request_id);
-	if (pending != service->pending_award_requests_.end() &&
-		pending->second == context.get()) {
-		service->pending_award_requests_.erase(pending);
-	}
+	const bool live = context->callback != nullptr;
+	if (live) service->pending_award_requests_.erase(context->request_id);
+	else service->pending_unlock_sync_request_ = nullptr;
 	if (context->generation != service->http_bridge_->CurrentGeneration() ||
 		context->account != service->login_.username) {
 		service->CompleteCanceledPendingAward(context.get());
 		return;
 	}
+
 	rc_api_award_achievement_response_t response = {};
 	const int result = rc_api_process_award_achievement_server_response(
 		&response, server_response);
-	const bool already_awarded = IsAlreadyAwardedResponse(response);
-	const bool matching_success = IsSuccessfulHttpResponse(server_response) &&
+	const bool accepted = IsSuccessfulHttpResponse(server_response) &&
 		result == RC_OK && response.response.succeeded &&
-		(already_awarded ||
+		(IsAlreadyAwardedResponse(response) ||
 		response.awarded_achievement_id == context->achievement_id);
-	const bool mismatched_success = result == RC_OK &&
-		response.response.succeeded && !matching_success;
-	const bool retryable = IsRetryableSubmissionResponse(server_response) ||
-		(response.response.error_message == nullptr && result != RC_OK);
-	std::string store_error;
-	if (matching_success) {
-		if (!service->pending_unlock_store_->RemovePendingUnlock(
-			context->record_id, &store_error)) {
-			service->integrity_failure_ = store_error.empty() ?
-				"confirmed unlock could not be removed from the outbox" : store_error;
+	const bool mismatch = result == RC_OK &&
+		response.response.succeeded && !accepted;
+	const int http_status = server_response->http_status_code;
+	const bool retry = (http_status >= 500 && http_status < 600) ||
+		IsRetryableSubmissionResponse(server_response) ||
+		(!accepted && !mismatch && response.response.error_message == nullptr);
+	const std::string message = mismatch ? "award response achievement ID mismatch" :
+		(response.response.error_message != nullptr ?
+		response.response.error_message : rc_error_str(result));
+	rc_api_destroy_award_achievement_response(&response);
+
+	std::string error;
+	const bool recorded = accepted ?
+		service->pending_unlock_store_->RemovePendingUnlock(context->record_id, &error) :
+		service->pending_unlock_store_->MarkPendingUnlockAttempt(context->record_id,
+			retry ? RaPendingUnlockStatus::Pending : RaPendingUnlockStatus::Held,
+			message, &error);
+	auto& sync = service->unlock_sync_;
+	if (!recorded) {
+		service->integrity_failure_ = error.empty() ?
+			"pending unlock result could not be recorded" : error;
+		if (!live) {
+			sync.state = RaUnlockSyncState::Failed;
+			sync.message = service->integrity_failure_;
 		}
+	}
+	else if (retry) {
+		const size_t held = sync.held;
+		sync = RaUnlockSyncSnapshot();
+		sync.held = held;
+		sync.message = message;
 	}
 	else {
-		const std::string message = mismatched_success ?
-			"award response achievement ID mismatch" :
-			(response.response.error_message != nullptr ?
-				response.response.error_message : rc_error_str(result));
-		const RaPendingUnlockStatus status = retryable ?
-			RaPendingUnlockStatus::Pending : RaPendingUnlockStatus::Held;
-		if (!service->pending_unlock_store_->MarkPendingUnlockAttempt(
-			context->record_id, status, message, &store_error)) {
-			service->integrity_failure_ = store_error.empty() ?
-				"pending unlock attempt could not be recorded" : store_error;
+		if (!accepted) {
+			++sync.held;
+			sync.message = message;
 		}
-		else if (status == RaPendingUnlockStatus::Held) {
-			++service->unlock_sync_.held;
-			service->unlock_sync_.message = message;
+		if (!live) {
+			++service->pending_unlock_sync_offset_;
+			sync.remaining = service->pending_unlock_sync_records_.size() -
+				service->pending_unlock_sync_offset_;
+			service->StartNextPendingUnlock();
 		}
 	}
-	rc_api_destroy_award_achievement_response(&response);
-	if (retryable || mismatched_success) {
-		if (retryable) {
-			const size_t held = service->unlock_sync_.held;
-			service->unlock_sync_ = RaUnlockSyncSnapshot();
-			service->unlock_sync_.held = held;
-		}
-		service->CompleteCanceledPendingAward(context.get(),
-			retryable ? "Achievement submission retained for later synchronization" :
+
+	if (live && (retry || mismatch)) {
+		service->CompleteCanceledPendingAward(context.get(), retry ?
+			"Achievement submission retained for later synchronization" :
 			"Achievement response identity did not match the request");
-		return;
 	}
-	if (context->callback != nullptr) {
+	else if (live) {
 		context->callback(server_response, context->callback_data);
 	}
 }

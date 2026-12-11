@@ -1166,19 +1166,18 @@ int main()
 			"\"Token\":\"retry-token\",\"Score\":1,\"SoftcoreScore\":2,"
 			"\"Messages\":0}"));
 		service.DrainHttp();
-		fake_http_raw->Complete(MakeJsonResponseWithStatus(
-			service.LastIssuedRequestId(), 503,
-			"{\"Success\":false,\"Error\":\"Maintenance\"}"));
-		service.DrainHttp();
-		Check(service.UnlockSyncSnapshot().state ==
-			Xm8Ra::RaUnlockSyncState::None &&
-			pending_unlocks.records.size() == 1 &&
-			pending_unlocks.records[0].status ==
-				Xm8Ra::RaPendingUnlockStatus::Pending,
-			"HTTP 503 remains Pending and requests a scheduled retry");
-
-		Check(service.BeginPendingUnlockSync(&error),
-			"retry pending unlock sync after transient failure");
+		for (const int status : {429, 500, 503}) {
+			fake_http_raw->Complete(MakeJsonResponseWithStatus(
+				service.LastIssuedRequestId(), status,
+				R"({"Success":false,"Error":"Temporary failure"})"));
+			service.DrainHttp();
+			Check(service.UnlockSyncSnapshot().state == Xm8Ra::RaUnlockSyncState::None &&
+				pending_unlocks.records.size() == 1 &&
+				pending_unlocks.records[0].status == Xm8Ra::RaPendingUnlockStatus::Pending,
+				"transient HTTP failure leaves the unlock pending");
+			Check(service.BeginPendingUnlockSync(&error),
+				"retry pending unlock sync after transient failure");
+		}
 		fake_http_raw->Complete(MakeJsonResponse(service.LastIssuedRequestId(),
 			"{\"Success\":true,\"AchievementID\":78}"));
 		service.DrainHttp();
@@ -2243,13 +2242,13 @@ int main()
 		const size_t unlock_requests_before_retry =
 			fake_http_raw->SentRequests().size();
 		fake_http_raw->Complete(MakeJsonResponseWithStatus(
-			service.LastIssuedRequestId(), 429,
-			"{\"Success\":false,\"Error\":\"Too many requests\"}"));
+			service.LastIssuedRequestId(), 500,
+			"{\"Success\":false,\"Error\":\"Temporary server error\"}"));
 		service.DrainHttp();
 		Check(pending_unlocks.records.size() == 1 &&
 			pending_unlocks.records[0].status ==
 				Xm8Ra::RaPendingUnlockStatus::Pending,
-			"live HTTP 429 remains Pending instead of becoming Held");
+			"live HTTP 500 remains Pending instead of becoming Held");
 		Check(fake_http_raw->SentRequests().size() ==
 			unlock_requests_before_retry &&
 			service.UnlockSyncSnapshot().state ==
