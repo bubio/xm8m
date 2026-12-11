@@ -10,6 +10,7 @@
 #include "ra_http_client.h"
 #include "ra_pending_unlock.h"
 #include "ra_rc_client_http.h"
+#include "ra_session_state.h"
 
 #include "rc_client.h"
 
@@ -55,6 +56,7 @@ struct RaGameSessionSnapshot {
 	std::string message;
 	std::string hash;
 	uint32_t game_id = 0;
+	int64_t library_game_id = 0;
 	uint32_t console_id = 0;
 	std::string title;
 	std::string badge_url;
@@ -343,7 +345,12 @@ public:
 	bool IsHardcoreEnabled() const;
 	bool CanPause(uint32_t *frames_remaining = nullptr) const;
 	std::vector<RaEvent> TakeEvents();
-	void UnloadGame();
+	void StartSessionLaunch(const std::string& hash, int64_t library_game_id);
+	void CommitLoadedSession();
+	bool SetSessionDisconnected(bool disconnected);
+	RaSessionState SessionState() const { return session_state_; }
+	void SetSessionLibraryGame(int64_t game_id) { game_session_.library_game_id = game_id; }
+	void UnloadGame(RaSessionSignal signal = RaSessionSignal::StopGame);
 	bool Logout(bool delete_pending = false, std::string *error = nullptr);
 	void Shutdown();
 
@@ -368,6 +375,8 @@ public:
 		rc_client_server_callback_t callback, void *callback_data);
 
 private:
+	bool ApplySessionSignal(RaSessionSignal signal);
+
 	struct PendingAwardContext;
 	struct PendingLeaderboardContext;
 	struct PendingSyncContext;
@@ -482,6 +491,7 @@ private:
 	rc_client_async_handle_t *library_sync_async_handle_ = nullptr;
 	rc_client_async_handle_t *known_hashes_async_handle_ = nullptr;
 	RaLoginSnapshot login_;
+	RaSessionState session_state_ = RaSessionState::Ready;
 	RaGameSessionSnapshot game_session_;
 	RaLeaderboardEntriesSnapshot leaderboard_entries_;
 	RaMediaChangeSnapshot media_change_;

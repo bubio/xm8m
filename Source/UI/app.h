@@ -351,6 +351,7 @@ private:
 										// set the non-game RA menu state
 	void SetRaMenuStatusForConnectivity(bool disconnected);
 										// reflect a session connectivity transition
+	Xm8Ra::RaSessionState GetRaSessionState() const;
 	void StopRaSession();
 										// end current game session and allow a new launch
 	void ProcessRaLibrarySync();
@@ -609,8 +610,6 @@ private:
 	#endif
 	bool ra_library_sync_started_for_login;
 										// current login already attempted library sync
-	Xm8Ra::RaSessionState ra_session_state;
-										// current launch/active/disconnected/offline state
 	Xm8Ra::RaMenuStatus ra_menu_status;
 										// current RA menu status row
 	Uint32 ra_overlay_joystick_prev;
@@ -671,14 +670,6 @@ private:
 										// RA menu or list detail line is visible
 	Uint32 ra_menu_presence_scroll_started;
 										// RA menu Rich Presence scroll start tick
-	std::string ra_pending_game_hash;
-										// media hash pending RA load
-	int64_t ra_pending_library_game_id;
-										// library game pending RA identification
-	int64_t ra_loaded_library_game_id;
-										// library game owning active RA media
-	std::string ra_loaded_game_hash;
-										// media hash passed to RA load
 	uint32_t ra_launch_started_ticks = 0;
 										// SDL ticks when the pending launch began
 	bool ra_known_hashes_retry = false;

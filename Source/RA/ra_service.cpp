@@ -816,13 +816,17 @@ bool RaService::BeginLoadGameByHash(const std::string& hash, std::string *error)
 	CancelPendingAwardRequests();
 	CancelPendingLeaderboardRequests();
 	http_bridge_->AdvanceGeneration();
-	game_session_ = RaGameSessionSnapshot();
-	game_session_.state = RaGameSessionState::LoadPending;
-	game_session_.hash = hash;
+	const int64_t library_game_id = session_state_ == RaSessionState::Starting ?
+		game_session_.library_game_id : 0;
+	RaGameSessionSnapshot loading;
+	loading.state = RaGameSessionState::LoadPending;
+	loading.hash = hash;
+	loading.library_game_id = library_game_id;
+	game_session_ = std::move(loading);
 	game_session_.load_state = rc_client_get_load_game_state(client_);
 
 	rc_client_async_handle_t *handle = rc_client_begin_load_game(
-		client_, hash.c_str(), LoadGameCallback, this);
+		client_, game_session_.hash.c_str(), LoadGameCallback, this);
 	game_session_.load_state = rc_client_get_load_game_state(client_);
 	if (handle == nullptr &&
 		game_session_.state == RaGameSessionState::LoadPending) {
@@ -1220,8 +1224,37 @@ std::vector<RaEvent> RaService::TakeEvents()
 	return events;
 }
 
-void RaService::UnloadGame()
+void RaService::StartSessionLaunch(const std::string& hash, int64_t library_game_id)
 {
+	if (hash.empty() || !ApplySessionSignal(RaSessionSignal::BeginLaunch)) return;
+	game_session_.hash = hash;
+	game_session_.library_game_id = library_game_id;
+}
+
+void RaService::CommitLoadedSession()
+{
+	if (game_session_.state == RaGameSessionState::Loaded) {
+		ApplySessionSignal(RaSessionSignal::LaunchSucceeded);
+	}
+}
+
+bool RaService::SetSessionDisconnected(bool disconnected)
+{
+	return ApplySessionSignal(disconnected ?
+		RaSessionSignal::Disconnected : RaSessionSignal::Reconnected);
+}
+
+bool RaService::ApplySessionSignal(RaSessionSignal signal)
+{
+	const RaSessionState next = TransitionRaSession(session_state_, signal);
+	const bool changed = next != session_state_;
+	session_state_ = next;
+	return changed;
+}
+
+void RaService::UnloadGame(RaSessionSignal signal)
+{
+	ApplySessionSignal(signal);
 	CancelPendingAwardRequests();
 	CancelPendingLeaderboardRequests();
 	AbortLibrarySyncInProgress();
@@ -1243,7 +1276,7 @@ bool RaService::Logout(bool delete_pending, std::string *error)
 	CancelPendingAwardRequests();
 	CancelPendingLeaderboardRequests();
 	AbortLoginInProgress();
-	UnloadGame();
+	UnloadGame(RaSessionSignal::SessionInvalidated);
 	ForgetKnownHashes();
 
 	std::string cleanup_error;
