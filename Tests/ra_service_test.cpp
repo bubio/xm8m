@@ -1167,6 +1167,7 @@ int main()
 			"\"Messages\":0}"));
 		service.DrainHttp();
 		for (const int status : {429, 500, 503}) {
+			pending_unlocks.fail_mark = status == 500;
 			fake_http_raw->Complete(MakeJsonResponseWithStatus(
 				service.LastIssuedRequestId(), status,
 				R"({"Success":false,"Error":"Temporary failure"})"));
@@ -1175,6 +1176,15 @@ int main()
 				pending_unlocks.records.size() == 1 &&
 				pending_unlocks.records[0].status == Xm8Ra::RaPendingUnlockStatus::Pending,
 				"transient HTTP failure leaves the unlock pending");
+			if (pending_unlocks.fail_mark) {
+				std::string integrity_failure;
+				Check(service.TakeIntegrityFailure(&integrity_failure) &&
+					integrity_failure == "forced pending mark failure" &&
+					pending_unlocks.records.size() == 1 &&
+					pending_unlocks.records[0].attempt_count == 1,
+					"replay attempt write failure is reported and keeps the durable row");
+			}
+			pending_unlocks.fail_mark = false;
 			Check(service.BeginPendingUnlockSync(&error),
 				"retry pending unlock sync after transient failure");
 		}
@@ -2241,6 +2251,7 @@ int main()
 			"token is used in HTTP but not represented by outbox record");
 		const size_t unlock_requests_before_retry =
 			fake_http_raw->SentRequests().size();
+		pending_unlocks.fail_mark = true;
 		fake_http_raw->Complete(MakeJsonResponseWithStatus(
 			service.LastIssuedRequestId(), 500,
 			"{\"Success\":false,\"Error\":\"Temporary server error\"}"));
@@ -2253,7 +2264,14 @@ int main()
 			unlock_requests_before_retry &&
 			service.UnlockSyncSnapshot().state ==
 				Xm8Ra::RaUnlockSyncState::None,
-			"live transient failure is handed to the persistent outbox");
+			"live transient failure remains eligible for the automatic outbox retry");
+		std::string integrity_failure;
+		Check(service.TakeIntegrityFailure(&integrity_failure) &&
+			integrity_failure == "forced pending mark failure" &&
+			pending_unlocks.records.size() == 1 &&
+			pending_unlocks.records[0].attempt_count == 0,
+			"live attempt write failure is reported and keeps the durable row");
+		pending_unlocks.fail_mark = false;
 		Check(service.BeginPendingUnlockSync(&error),
 			"restart retained live unlock through the outbox owner");
 		Check(fake_http_raw->SentRequests().size() ==

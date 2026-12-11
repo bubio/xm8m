@@ -1901,18 +1901,16 @@ void RC_CCONV RaService::PendingAwardCallback(
 	if (!recorded) {
 		service->integrity_failure_ = error.empty() ?
 			"pending unlock result could not be recorded" : error;
-		if (!live) {
-			sync.state = RaUnlockSyncState::Failed;
-			sync.message = service->integrity_failure_;
-		}
 	}
-	else if (retry) {
+	if (retry) {
+		// The original unlock is already durable. Keep replay eligible even
+		// when recording this transient attempt fails.
 		const size_t held = sync.held;
 		sync = RaUnlockSyncSnapshot();
 		sync.held = held;
-		sync.message = message;
+		sync.message = recorded ? message : service->integrity_failure_;
 	}
-	else {
+	else if (recorded) {
 		if (!accepted) {
 			++sync.held;
 			sync.message = message;
@@ -1923,6 +1921,10 @@ void RC_CCONV RaService::PendingAwardCallback(
 				service->pending_unlock_sync_offset_;
 			service->StartNextPendingUnlock();
 		}
+	}
+	else if (!live) {
+		sync.state = RaUnlockSyncState::Failed;
+		sync.message = service->integrity_failure_;
 	}
 
 	if (live && (retry || mismatch)) {
