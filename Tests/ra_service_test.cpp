@@ -298,7 +298,8 @@ public:
 		credentials = value;
 		return true;
 	}
-	Xm8Ra::RaCredentialRead Read(Xm8Ra::RaCredentials *value, std::string *) const override
+	Xm8Ra::RaCredentialRead Read(Xm8Ra::RaCredentials *value, std::string *,
+		const std::string&) const override
 	{
 		if (value != nullptr) *value = credentials;
 		return credentials.token.empty() ? Xm8Ra::RaCredentialRead::Missing :
@@ -748,9 +749,13 @@ void TestPendingUnlockIntegrity(const std::string& base)
 		Check(Xm8Ra::WriteRaFile(hint_path, reinterpret_cast<const uint8_t *>(hint.data()),
 			hint.size(), &error) && credentials.Load(&kept, &error) &&
 			kept.token == "old-token", "old token survived the read failure");
+		Check(Xm8Ra::RemoveRaFile(hint_path, &error) &&
+			credentials.Read(&kept, &error) == Xm8Ra::RaCredentialRead::Missing,
+			"remove only the local username hint");
 		Check(!service.BeginPendingUnlockSync(&error),
-			"resume migration and encounter the injected partial write failure");
-		Check(credentials.Load(&kept, &error) && kept.token == "old-token" &&
+			"recover the old token without the hint and encounter the injected partial write failure");
+		Check(credentials.Read(&kept, &error, account) == Xm8Ra::RaCredentialRead::Loaded &&
+			kept.token == "old-token" &&
 			service.UnlockSyncSnapshot().state == Xm8Ra::RaUnlockSyncState::None &&
 			fake_http_raw->SentRequests().size() == requests_before_login_response &&
 			std::all_of(pending_unlocks.records.begin(), pending_unlocks.records.end(),
@@ -761,7 +766,7 @@ void TestPendingUnlockIntegrity(const std::string& base)
 		pending_unlocks.fail_mac_update_id = 0;
 		Check(service.BeginPendingUnlockSync(&error), "retry the token update after the DB recovers");
 		Check(credentials.Load(&kept, &error) && kept.token == "new-token",
-			"the reissued token replaces the rejected one");
+			"the reissued token replaces the rejected one and restores the hint");
 		Check(pending_unlocks.records.size() == 3 &&
 			Xm8Ra::VerifyRaPendingUnlockMac("new-token",
 				pending_unlocks.records[0]) &&

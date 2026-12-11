@@ -517,22 +517,22 @@ bool RaPlatformCredentialsStore::Save(const RaCredentials& credentials,
 	if (!ValidateCredentials(credentials, error)) {
 		return false;
 	}
+	const std::string hint = UsernameHintPath();
 	std::string stored_username;
-	const bool same_account = ReadUsernameHint(UsernameHintPath(),
-		&stored_username, nullptr) && stored_username == credentials.username;
-	if (!SavePlatformToken(credentials.username, credentials.token, error)) {
-		return false;
+	const bool had_hint = ReadUsernameHint(hint, &stored_username, nullptr);
+	if (had_hint && stored_username == credentials.username) {
+		return SavePlatformToken(credentials.username, credentials.token, error);
 	}
-	if (!same_account && !WriteUsernameHint(UsernameHintPath(), credentials.username, error)) {
-		std::string ignored_error;
-		DeletePlatformToken(credentials.username, &ignored_error);
-		return false;
-	}
-	return true;
+	// Restore the hint before replacing a token that may still be in the OS store.
+	if (!WriteUsernameHint(hint, credentials.username, error)) return false;
+	if (SavePlatformToken(credentials.username, credentials.token, error)) return true;
+	if (had_hint) WriteUsernameHint(hint, stored_username, nullptr);
+	else RemoveRaFile(hint, nullptr);
+	return false;
 }
 
 RaCredentialRead RaPlatformCredentialsStore::Read(RaCredentials *credentials,
-	std::string *error) const
+	std::string *error, const std::string& username_if_hint_missing) const
 {
 	if (credentials == nullptr) return RaCredentialRead::Unavailable;
 	credentials->username.clear();
@@ -542,14 +542,21 @@ RaCredentialRead RaPlatformCredentialsStore::Read(RaCredentials *credentials,
 	std::string username;
 	if (!ReadUsernameHint(hint, &username, error)) {
 		RaFileInfo info;
-		return GetRaFileInfoNoFollow(hint, &info) && info.kind == RaFileKind::Missing ?
-			RaCredentialRead::Missing : RaCredentialRead::Unavailable;
+		if (!GetRaFileInfoNoFollow(hint, &info) || info.kind != RaFileKind::Missing) {
+			return RaCredentialRead::Unavailable;
+		}
+		if (username_if_hint_missing.empty()) return RaCredentialRead::Missing;
+		if (!ValidateUsername(username_if_hint_missing, error)) {
+			return RaCredentialRead::Unavailable;
+		}
+		username = username_if_hint_missing;
 	}
 	bool missing = false;
 	if (!LoadPlatformToken(username, &credentials->token, error, &missing)) {
 		return missing ? RaCredentialRead::Missing : RaCredentialRead::Unavailable;
 	}
 	credentials->username = std::move(username);
+	if (error != nullptr) error->clear();
 	return RaCredentialRead::Loaded;
 }
 

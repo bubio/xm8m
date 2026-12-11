@@ -2426,7 +2426,7 @@ void RaService::DeleteCredentialsForRejectedToken()
 bool RaService::SaveReissuedToken(const RaCredentials& current)
 {
 	RaCredentials previous;
-	const RaCredentialRead read = credentials_->Read(&previous, nullptr);
+	const RaCredentialRead read = credentials_->Read(&previous, nullptr, current.username);
 	if (read != RaCredentialRead::Loaded) {
 		// A failed read can mean the old token is still in the OS store.
 		// Only replace it when there are no records that may need it.

@@ -51,7 +51,8 @@ public:
     bool available = false;
     mutable int loads = 0;
     bool Save(const Xm8Ra::RaCredentials&, std::string*) override { return true; }
-    Xm8Ra::RaCredentialRead Read(Xm8Ra::RaCredentials* value, std::string*) const override {
+    Xm8Ra::RaCredentialRead Read(Xm8Ra::RaCredentials* value, std::string*,
+        const std::string&) const override {
         ++loads;
         if (!available) return Xm8Ra::RaCredentialRead::Missing;
         *value = {"fixture", "fixture-token"};
