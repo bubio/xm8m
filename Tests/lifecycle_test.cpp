@@ -3,6 +3,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <sys/time.h>
+#endif
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -19,6 +23,27 @@
 #include "emu.h"
 #include "ra_file_util.h"
 #include "lifecycle_host.h"
+// macOS 10.13 では std::filesystem::last_write_time が使えないため、POSIX で更新時刻を扱う
+#ifdef _WIN32
+using FileTime = std::filesystem::file_time_type;
+static FileTime GetMTime(const std::string& path) { return std::filesystem::last_write_time(path); }
+static void BackdateMTime(const std::string& path) {
+	std::filesystem::last_write_time(path, GetMTime(path) - std::chrono::hours(24));
+}
+#else
+using FileTime = long long;
+static FileTime GetMTime(const std::string& path) {
+	struct stat st;
+	if (stat(path.c_str(), &st) != 0) return -1;
+	return static_cast<long long>(st.st_mtime);
+}
+static void BackdateMTime(const std::string& path) {
+	const time_t t = static_cast<time_t>(GetMTime(path)) - 24 * 3600;
+	struct timeval tv[2] = {{t, 0}, {t, 0}};
+	utimes(path.c_str(), tv);
+}
+#endif
+
 namespace {
 using Bytes = std::vector<unsigned char>;
 void Require(bool ok, const std::string& message)
@@ -104,16 +129,15 @@ int main(int, char**)
 #if (defined(_WIN32) && defined(UNICODE)) || defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
 		const auto settings_path = root + "/setting.bin";
 		const auto settings_before = Read(settings_path);
-		std::filesystem::last_write_time(settings_path,
-			std::filesystem::last_write_time(settings_path) - std::chrono::hours(24));
-		const auto saved_at = std::filesystem::last_write_time(settings_path);
+		BackdateMTime(settings_path);
+		const auto saved_at = GetMTime(settings_path);
 		const int live_audio = LifecycleHost::LiveAudioDevices();
 		App duplicate;
 		Require(!duplicate.Init({}), "another app cannot open the same settings directory");
 		duplicate.Deinit();
 		Require(LifecycleHost::LiveAudioDevices() == live_audio,
 			"rejected launch leaves the running app's audio device alone");
-		Require(std::filesystem::last_write_time(settings_path) == saved_at &&
+		Require(GetMTime(settings_path) == saved_at &&
 			Read(settings_path) == settings_before &&
 			Read(root + "/state0.bin") == automatic, "rejected launch leaves persisted data intact");
 #endif
