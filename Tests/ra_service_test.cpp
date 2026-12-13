@@ -205,7 +205,15 @@ public:
 			output->push_back(item);
 		return true;
 	}
-	bool MarkPendingUnlockAttempt(int64_t id,
+	static bool Matches(const Xm8Ra::RaPendingUnlockRecord& row,
+		const Xm8Ra::RaPendingUnlockRecord& record)
+	{
+		return row.id == record.id && row.account == record.account &&
+			row.achievement_id == record.achievement_id && row.hardcore == record.hardcore &&
+			row.game_hash == record.game_hash && row.unlocked_at == record.unlocked_at &&
+			row.mac == record.mac;
+	}
+	bool MarkPendingUnlockAttempt(const Xm8Ra::RaPendingUnlockRecord& record,
 		Xm8Ra::RaPendingUnlockStatus status, const std::string& message,
 		std::string *error) override
 	{
@@ -213,28 +221,28 @@ public:
 			if (error != nullptr) *error = "forced pending mark failure";
 			return false;
 		}
-		for (auto& item : records) if (item.id == id) {
+		for (auto& item : records) if (Matches(item, record)) {
 			++item.attempt_count;
 			item.status = status;
 			item.last_error = message;
 			return true;
 		}
-		return false;
+		return true;
 	}
-	bool UpdatePendingUnlockMac(int64_t id, const std::string& mac,
+	bool UpdatePendingUnlockMac(const Xm8Ra::RaPendingUnlockRecord& record, const std::string& mac,
 		std::string *) override
 	{
-		if (id == fail_mac_update_id) return false;
-		for (auto& item : records) if (item.id == id) {
+		if (record.id == fail_mac_update_id) return false;
+		for (auto& item : records) if (Matches(item, record)) {
 			item.mac = mac;
 			return true;
 		}
-		return false;
+		return true;
 	}
-	bool RemovePendingUnlock(int64_t id, std::string *) override
+	bool RemovePendingUnlock(const Xm8Ra::RaPendingUnlockRecord& record, std::string *) override
 	{
 		for (auto it = records.begin(); it != records.end(); ++it) {
-			if (it->id == id) {
+			if (Matches(*it, record)) {
 				records.erase(it);
 				return true;
 			}
@@ -674,6 +682,57 @@ void TestPendingUnlockIntegrity(const std::string& base)
 				Xm8Ra::RaUnlockSyncState::Failed &&
 			fake_http_raw->SentRequests().size() == sent + 1,
 			"a failure to set an unverifiable record aside fails the sync closed");
+	}
+
+	for (int status : {200, 401}) {
+		const std::string root = base + "/award-token-expiry-" + std::to_string(status);
+		Check(MakeDirectory(root), "create award token expiry root");
+		Xm8Ra::RaPlatformCredentialsStore credentials(root);
+		std::string error;
+		Check(credentials.Save({"fixture", "old-token"}, &error), "store the original token");
+		MemoryPendingUnlockStore store;
+		Xm8Ra::RaPendingUnlockRecord record;
+		record.account = "fixture";
+		record.achievement_id = 37;
+		record.game_hash = kKnownSupportedPc8800Hash;
+		record.unlocked_at = std::time(nullptr) - 30;
+		store.EnqueuePendingUnlock(Signed(record, "old-token"), nullptr, nullptr);
+
+		auto http = MakeFakeHttp();
+		auto* fake = http.get();
+		Xm8Ra::RaServiceOptions options;
+		options.credentials_store = Xm8Ra::CreatePlatformRaCredentialsStore(root);
+		options.http_client = std::move(http);
+		options.pending_unlock_store = &store;
+		Xm8Ra::RaService service(std::move(options));
+		Check(service.BeginLoginWithSavedToken(&error), "sign in with the stored token");
+		fake->Complete(MakeJsonResponse(service.LastIssuedRequestId(),
+			R"({"Success":true,"User":"fixture","Token":"old-token"})"));
+		service.DrainHttp();
+		fake->Complete(MakeJsonResponseWithStatus(service.LastIssuedRequestId(), status,
+			R"({"Success":false,"Error":"Expired token","Code":"expired_token"})"));
+		service.DrainHttp();
+		Xm8Ra::RaCredentials kept;
+		Check(service.LoginSnapshot().state == Xm8Ra::RaLoginState::Failed &&
+			store.records.size() == 1 && store.records[0].status == Xm8Ra::RaPendingUnlockStatus::Pending &&
+			credentials.Load(&kept, &error) && kept.token == "old-token",
+			"expiry leaves the award pending and preserves the credential needed to verify it");
+		const size_t sent = fake->SentRequests().size();
+		Check(!service.BeginPendingUnlockSync(&error) && fake->SentRequests().size() == sent,
+			"expiry stops submissions until sign-in");
+
+		Check(service.BeginLoginWithPassword("fixture", "secret", &error), "sign in again without clearing the outbox");
+		fake->Complete(MakeJsonResponse(service.LastIssuedRequestId(),
+			R"({"Success":true,"User":"fixture","Token":"new-token"})"));
+		service.DrainHttp();
+		const auto& replay = fake->SentRequests().back().post_data;
+		Check(replay.find("r=awardachievement") != std::string::npos &&
+			replay.find("t=new-token") != std::string::npos && replay.find("a=37") != std::string::npos,
+			"sign-in retries the same award with the replacement token");
+		fake->Complete(MakeJsonResponse(service.LastIssuedRequestId(),
+			R"({"Success":true,"AchievementID":37})"));
+		service.DrainHttp();
+		Check(store.records.empty(), "acknowledgement clears the submitted award");
 	}
 
 	// The server reissues the API token (expiry, password change). Records
@@ -1210,11 +1269,20 @@ int main()
 			"\"Token\":\"retry-token\",\"Score\":1,\"SoftcoreScore\":2,"
 			"\"Messages\":0}"));
 		service.DrainHttp();
-		for (const int status : {429, 500, 503}) {
-			pending_unlocks.fail_mark = status == 500;
+		const struct { int status; const char *body; } transient_replies[] = {
+			{429, R"({"Success":false,"Error":"Try again"})"},
+			{500, R"({"Success":false,"Error":"Temporary failure"})"},
+			{503, R"({"Success":false,"Error":"Maintenance"})"},
+			{200, "<html><title>Temporarily unavailable</title></html>"},
+			{403, "<html><title>Gateway challenge</title></html>"},
+			{200, R"({"Success":false,"Error":"Response interrupted")"},
+			{200, R"({"Success":false,"Error":"Response interrupted","Code":"not_found")"},
+			{200, R"({"Success":true})"},
+		};
+		for (const auto& reply : transient_replies) {
+			pending_unlocks.fail_mark = reply.status == 500;
 			fake_http_raw->Complete(MakeJsonResponseWithStatus(
-				service.LastIssuedRequestId(), status,
-				R"({"Success":false,"Error":"Temporary failure"})"));
+				service.LastIssuedRequestId(), reply.status, reply.body));
 			service.DrainHttp();
 			Check(service.UnlockSyncSnapshot().state == Xm8Ra::RaUnlockSyncState::None &&
 				pending_unlocks.records.size() == 1 &&
@@ -1222,7 +1290,7 @@ int main()
 				"transient HTTP failure leaves the unlock pending");
 			if (pending_unlocks.fail_mark) {
 				std::string integrity_failure;
-				Check(service.TakeIntegrityFailure(&integrity_failure) &&
+				Check(service.TakeSessionFailure(&integrity_failure) &&
 					integrity_failure == "forced pending mark failure" &&
 					pending_unlocks.records.size() == 1 &&
 					pending_unlocks.records[0].attempt_count == 1,
@@ -1323,7 +1391,7 @@ int main()
 			service.UnlockSyncSnapshot().message ==
 				"forced pending mark failure",
 			"attempt persistence failure replaces the transport failure reason");
-		Check(service.TakeIntegrityFailure(&integrity_failure) &&
+		Check(service.TakeSessionFailure(&integrity_failure) &&
 			integrity_failure == "forced pending mark failure",
 			"attempt persistence failure is latched as an integrity failure");
 	}
@@ -1717,6 +1785,11 @@ int main()
 			Xm8Ra::RaLibrarySyncState::None,
 			"game start aborts pending library sync and ignores late response");
 
+		Check(service.BeginFetchKnownHashes(&error) &&
+			service.KnownHashesState() == Xm8Ra::RaKnownHashesState::Pending,
+			"start account hash fetch before game identification");
+		const uint64_t hash_request = service.LastIssuedRequestId();
+
 		service.SetHardcoreEnabled(true);
 		Check(service.BeginLoadGameByHash(hash, &error),
 			"begin load game by hash");
@@ -1729,6 +1802,16 @@ int main()
 		Check(fake_http_raw->SentRequests().back().post_data.find(
 			std::string("m=") + kKnownSupportedPc8800Hash) != std::string::npos,
 			"load game sends known supported PC-8800 hash");
+
+		const std::string refreshed_hash = "cccccccccccccccccccccccccccccccc";
+		fake_http_raw->Complete(MakeJsonResponse(hash_request,
+			"{\"Success\":true,\"MD5List\":{\"" + refreshed_hash + "\":5678}}"));
+		service.DrainHttp();
+		uint32_t fetched_game_id = 0;
+		Check(service.KnownHashesState() == Xm8Ra::RaKnownHashesState::Loaded &&
+			service.LookupMediaHash(refreshed_hash, &fetched_game_id) == Xm8Ra::RaHashLookup::Registered &&
+			fetched_game_id == 5678,
+			"account hash response is applied while the game load is pending");
 
 		fake_http_raw->Complete(MakeJsonResponse(service.LastIssuedRequestId(),
 			MinimalAchievementSetsJson()));
@@ -2042,7 +2125,7 @@ int main()
 			"mismatched live award remains held in the outbox");
 		rc_api_destroy_request(&award_request);
 		Check(pending_unlocks.RemovePendingUnlock(
-			pending_unlocks.records[0].id, nullptr),
+			pending_unlocks.records[0], nullptr),
 			"remove held live mismatch before reconnect ownership test");
 
 		award_params.achievement_id = 89;
@@ -2096,7 +2179,7 @@ int main()
 			service.UnlockSyncSnapshot().held == 1,
 			"a permanently rejected live award is held without failing the sync state");
 		Check(pending_unlocks.RemovePendingUnlock(
-			pending_unlocks.records[0].id, nullptr),
+			pending_unlocks.records[0], nullptr),
 			"remove held live rejection after load gate test");
 		rc_api_destroy_request(&award_request);
 
@@ -2310,7 +2393,7 @@ int main()
 				Xm8Ra::RaUnlockSyncState::None,
 			"live transient failure remains eligible for the automatic outbox retry");
 		std::string integrity_failure;
-		Check(service.TakeIntegrityFailure(&integrity_failure) &&
+		Check(service.TakeSessionFailure(&integrity_failure) &&
 			integrity_failure == "forced pending mark failure" &&
 			pending_unlocks.records.size() == 1 &&
 			pending_unlocks.records[0].attempt_count == 0,
@@ -2399,7 +2482,7 @@ int main()
 		Check(!service.DoFrame(),
 			"next frame is rejected while integrity failure is unconsumed");
 		std::string integrity_failure;
-		Check(service.TakeIntegrityFailure(&integrity_failure) &&
+		Check(service.TakeSessionFailure(&integrity_failure) &&
 			integrity_failure == "forced pending enqueue failure",
 			"enqueue failure remains available after the rejected frame");
 	}

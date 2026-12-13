@@ -402,7 +402,7 @@ int rc_json_parse_server_response(rc_api_response_t* response, const rc_api_serv
     rc_json_get_optional_bool(&response->succeeded, &fields[0], "Success", 1);
 
     /* Code will be the third field in the fields array, but may not always be present */
-    if (field_count > 2 && strcmp(fields[2].name, "Code") == 0) {
+    if (result == RC_OK && field_count > 2 && strcmp(fields[2].name, "Code") == 0) {
       rc_json_get_optional_string(&response->error_code, response, &fields[2], "Code", NULL);
       if (response->error_code != NULL)
         result = rc_json_convert_error_code(response->error_code);

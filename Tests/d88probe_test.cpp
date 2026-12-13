@@ -76,6 +76,7 @@ int main(int argc, char *argv[])
 	const std::string one = base + "-one.d88";
 	const std::string two = base + "-two.d88";
 	const std::string invalid = base + "-invalid.d88";
+	const std::string oversized = base + "-oversized.d88";
 	int banks = 0;
 	size_t names = 0;
 
@@ -84,6 +85,12 @@ int main(int argc, char *argv[])
 	{
 		std::ofstream stream(invalid, std::ios::binary);
 		stream << "not a d88";
+	}
+	{
+		auto header = MakeHeader("OVERSIZED");
+		header[0x1e] = 0x50;  // The declared bank exceeds the emulator's disk buffer.
+		std::ofstream stream(oversized, std::ios::binary);
+		stream.write(reinterpret_cast<const char*>(header.data()), header.size());
 	}
 
 	Check(ProbeD88Image(one.c_str(), &banks, &names),
@@ -94,6 +101,8 @@ int main(int argc, char *argv[])
 	Check(banks == 2 && names == 12, "two-bank metadata");
 	Check(!ProbeD88Image(invalid.c_str(), &banks),
 		"reject invalid image");
+	Check(!ProbeD88Image(oversized.c_str(), &banks),
+		"reject a bank larger than the disk buffer before opening it");
 	Check(!ProbeD88Image((base + "-missing.d88").c_str(), &banks),
 		"reject missing image");
 	Check(!ProbeD88Image(one.c_str(), nullptr),
@@ -102,6 +111,7 @@ int main(int argc, char *argv[])
 	std::remove(one.c_str());
 	std::remove(two.c_str());
 	std::remove(invalid.c_str());
+	std::remove(oversized.c_str());
 
 	if (failures != 0) {
 		std::cerr << failures << " test(s) failed\n";

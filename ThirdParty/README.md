@@ -10,7 +10,9 @@ and the rcheevos source manifest are recorded in `versions.json`.
 - Version: v12.3.0
 - Commit: `e9ca3694c862b61235595176dac4b22677848c93`
 - License: MIT
-- Local changes: none
+- Local changes: read-only accessor for the cached game ID of a media hash,
+  error codes in award responses, error code handling restricted to parsed JSON
+  objects, and standard member offsets for trailing allocations
 
 The complete upstream `include/` and `src/` trees are retained. The build uses
 the source list in `versions.json` and does not compile `rc_libretro.c` or

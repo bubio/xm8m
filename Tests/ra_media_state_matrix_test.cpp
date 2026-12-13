@@ -1,4 +1,3 @@
-#include "ra_disk_transaction.h"
 #include "ra_media_change_policy.h"
 #include "ra_session_policy.h"
 
@@ -62,6 +61,7 @@ Xm8Ra::RaSessionState ExpectedSessionTransition(
 	if (signal == RaSessionSignal::StopGame) return RaSessionState::Ready;
 	switch (state) {
 	case RaSessionState::Ready:
+		if (signal == RaSessionSignal::SessionInvalidated) return RaSessionState::Offline;
 		return signal == RaSessionSignal::BeginLaunch ?
 			RaSessionState::Starting : state;
 	case RaSessionState::Starting:
@@ -143,27 +143,6 @@ void VerifyEveryMediaCombination()
 void VerifyEntryAndResetTriggers()
 {
 	using namespace Xm8Ra;
-	// Every entry point reduces to (media per drive, reset or not). The only
-	// reset planning left is whether a pending launch survives a D&D reset.
-	for (bool offline : {false, true}) {
-		for (bool pending : {false, true}) {
-			const RaDroppedResetAction expected = pending && !offline ?
-				RaDroppedResetAction::ResetVmPreservingPendingLaunch :
-				RaDroppedResetAction::NormalResetAndIdentifyDrive1;
-			Check(PlanDroppedReset(offline, pending) == expected,
-				"D&D reset planning matrix");
-		}
-	}
-	for (bool starts : {false, true}) {
-		for (bool caller_resets : {false, true}) {
-			const RaSynchronousAnchorCommitPlan plan =
-				PlanSynchronousAnchorCommit(starts, caller_resets);
-			Check(plan.begin_session == starts,
-				"a session begins exactly when a new title starts");
-			Check(plan.reset_vm_now == (starts && !caller_resets),
-				"a new title is cold reset exactly once");
-		}
-	}
 	// Drive 1 must stay while it is identified; Drive 2 is always free.
 	for (bool pending : {false, true}) {
 		Check(CanEjectRaMedia(0, pending) == !pending, "Drive 1 eject matrix");

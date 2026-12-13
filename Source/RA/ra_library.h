@@ -9,6 +9,7 @@
 #include <vector>
 
 struct sqlite3;
+struct sqlite3_stmt;
 
 namespace Xm8Ra {
 
@@ -198,6 +199,9 @@ public:
 		std::string *error);
 	bool SaveLaunchProfile(const LaunchProfile& profile,
 		std::string *error);
+	bool SaveLaunchProfileWithMediaMerges(const LaunchProfile& profile,
+		int64_t merge_target, const std::vector<int64_t>& merge_sources, std::string *error);
+	bool FindGameByRaId(uint32_t ra_game_id, int64_t *game_id, std::string *error);
 	bool LoadGameIdentification(int64_t game_id, int64_t *ra_game_id,
 		int *identification_state, std::string *error);
 	bool InspectGameConflict(int64_t game_id, RaGameConflictInfo *info,
@@ -233,12 +237,12 @@ public:
 	bool ListPendingUnlocks(const std::string& account,
 		std::vector<RaPendingUnlockRecord> *records,
 		std::string *error) override;
-	bool MarkPendingUnlockAttempt(int64_t record_id,
+	bool MarkPendingUnlockAttempt(const RaPendingUnlockRecord& record,
 		RaPendingUnlockStatus status, const std::string& last_error,
 		std::string *error) override;
-	bool UpdatePendingUnlockMac(int64_t record_id, const std::string& mac,
+	bool UpdatePendingUnlockMac(const RaPendingUnlockRecord& record, const std::string& mac,
 		std::string *error) override;
-	bool RemovePendingUnlock(int64_t record_id,
+	bool RemovePendingUnlock(const RaPendingUnlockRecord& record,
 		std::string *error) override;
 	bool RemovePendingUnlocksForAccount(const std::string& account,
 		std::string *error) override;
@@ -249,6 +253,10 @@ public:
 
 private:
 	class Transaction;
+	bool MergeGameMediaRows(int64_t target_game_id, int64_t source_game_id,
+		std::string *error);
+	bool PreparePendingUnlockMutation(const char *sql, const RaPendingUnlockRecord& record,
+		sqlite3_stmt **stmt, std::string *error);
 	bool Exec(const char *sql, std::string *error);
 	bool SetupDatabase(std::string *error);
 	bool CheckIntegrity(std::string *error);

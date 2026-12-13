@@ -2,6 +2,11 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <sys/time.h>
+#endif
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -11,12 +16,34 @@
 #include "os.h"
 #include "common.h"
 #include "app.h"
+#include "audio.h"
 #include "setting.h"
 #include "input.h"
 #include "menuid.h"
 #include "emu.h"
 #include "ra_file_util.h"
 #include "lifecycle_host.h"
+// macOS 10.13 では std::filesystem::last_write_time が使えないため、POSIX で更新時刻を扱う
+#ifdef _WIN32
+using FileTime = std::filesystem::file_time_type;
+static FileTime GetMTime(const std::string& path) { return std::filesystem::last_write_time(path); }
+static void BackdateMTime(const std::string& path) {
+	std::filesystem::last_write_time(path, GetMTime(path) - std::chrono::hours(24));
+}
+#else
+using FileTime = long long;
+static FileTime GetMTime(const std::string& path) {
+	struct stat st;
+	if (stat(path.c_str(), &st) != 0) return -1;
+	return static_cast<long long>(st.st_mtime);
+}
+static void BackdateMTime(const std::string& path) {
+	const time_t t = static_cast<time_t>(GetMTime(path)) - 24 * 3600;
+	struct timeval tv[2] = {{t, 0}, {t, 0}};
+	utimes(path.c_str(), tv);
+}
+#endif
+
 namespace {
 using Bytes = std::vector<unsigned char>;
 void Require(bool ok, const std::string& message)
@@ -54,6 +81,11 @@ void Clean(App& app)
 	Require(app.GetSetting() == nullptr && app.GetInput() == nullptr &&
 		app.GetAudio() == nullptr && app.GetVideo() == nullptr, "partial/full teardown is repeatable");
 	Require(LifecycleHost::LiveAudioDevices() == 0, "audio resources released");
+}
+Uint32 SDLCALL FailOnAudioStall(Uint32, void*)
+{
+	std::fputs("FAIL: the main loop stopped servicing events with a stalled audio device\n", stderr);
+	std::_Exit(EXIT_FAILURE);
 }
 }
 int main(int, char**)
@@ -94,6 +126,21 @@ int main(int, char**)
 		Require(app.Init({}), "second launch loads saved settings");
 		Require(app.GetSetting()->GetWindowWidth() == 800 &&
 			app.GetSetting()->IsCursorToNumPad(), "settings survive shutdown and startup");
+#if (defined(_WIN32) && defined(UNICODE)) || defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+		const auto settings_path = root + "/setting.bin";
+		const auto settings_before = Read(settings_path);
+		BackdateMTime(settings_path);
+		const auto saved_at = GetMTime(settings_path);
+		const int live_audio = LifecycleHost::LiveAudioDevices();
+		App duplicate;
+		Require(!duplicate.Init({}), "another app cannot open the same settings directory");
+		duplicate.Deinit();
+		Require(LifecycleHost::LiveAudioDevices() == live_audio,
+			"rejected launch leaves the running app's audio device alone");
+		Require(GetMTime(settings_path) == saved_at &&
+			Read(settings_path) == settings_before &&
+			Read(root + "/state0.bin") == automatic, "rejected launch leaves persisted data intact");
+#endif
 		app.GetSetting()->SetWindowWidth(640);
 		app.GetSetting()->SetCursorToNumPad(false);
 		QuitThroughEventLoop(app);
@@ -105,6 +152,21 @@ int main(int, char**)
 		Clean(app);
 	}
 	automatic = Read(root + "/state0.bin"); // Snapshot after legitimate RTC resync/re-save.
+	{
+		CliOptions options;
+		options.system = CliSystemMode::N;
+		App app;
+		Require(app.Init(options), "initialize running session with simulated audio device");
+		const int free = app.GetAudio()->GetFreeSamples();
+		std::vector<Sint32> samples(2 * free);
+		app.GetAudio()->Write(reinterpret_cast<Uint8*>(samples.data()), free);
+		Require(app.GetAudio()->GetFreeSamples() == 0, "fill the ring without an audio consumer");
+		const auto watchdog = SDL_AddTimer(2000, FailOnAudioStall, nullptr);
+		Require(watchdog != 0, "start audio-stall watchdog");
+		QuitThroughEventLoop(app);
+		SDL_RemoveTimer(watchdog);
+		Clean(app);
+	}
 	const int modes[] = {SETTING_V1S_MODE, SETTING_V1H_MODE, SETTING_V2_MODE, SETTING_N_MODE};
 	const CliSystemMode cli_modes[] = {CliSystemMode::V1S, CliSystemMode::V1H, CliSystemMode::V2, CliSystemMode::N};
 	const CliClockMode clocks[] = {CliClockMode::Clock4MHz, CliClockMode::Clock8MHz, CliClockMode::Clock8MHzH};
@@ -120,7 +182,8 @@ int main(int, char**)
 		QuitThroughEventLoop(app);
 		Clean(app);
 		Setting reload;
-		Require(reload.Init(), "read persisted settings after CLI session");
+		Require(reload.InitPaths(), "locate persisted settings after CLI session");
+		reload.LoadInitialSettings();
 		Require(reload.GetSystemMode() == SETTING_V2_MODE && reload.GetCPUClock() == 4 &&
 			!reload.Is8HMode(), "CLI system/clock overrides are not persisted");
 		Require(reload.GetBrightness() == 123, "unrelated setting persists through CLI cleanup");
@@ -150,10 +213,10 @@ int main(int, char**)
 		const size_t max_root = _MAX_PATH * 3 - sizeof("setting.bin") - 1;
 		LifecycleHost::Configure(std::string(max_root, 'x'));
 		Setting fits;
-		Require(fits.Init(), "preferences path with exact filename capacity is accepted");
+		Require(fits.InitPaths(), "preferences path with exact filename capacity is accepted");
 		LifecycleHost::Configure(std::string(max_root + 1, 'x'));
 		Setting overflow;
-		Require(!overflow.Init(), "preferences path leaving no filename terminator is rejected");
+		Require(!overflow.InitPaths(), "preferences path leaving no filename terminator is rejected");
 	}
 	{
 		for (bool too_long : {false, true}) {

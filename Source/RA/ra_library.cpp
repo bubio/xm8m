@@ -1082,6 +1082,12 @@ bool RaLibrary::LoadLaunchProfile(int64_t game_id, LaunchProfile *profile,
 bool RaLibrary::SaveLaunchProfile(const LaunchProfile& profile,
 	std::string *error)
 {
+	return SaveLaunchProfileWithMediaMerges(profile, 0, {}, error);
+}
+
+bool RaLibrary::SaveLaunchProfileWithMediaMerges(const LaunchProfile& profile,
+	int64_t merge_target, const std::vector<int64_t>& merge_sources, std::string *error)
+{
 	if (profile.game_id <= 0) {
 		if (error != nullptr) {
 			*error = "invalid launch profile game";
@@ -1116,6 +1122,9 @@ bool RaLibrary::SaveLaunchProfile(const LaunchProfile& profile,
 
 	Transaction transaction(*this, error);
 	if (!transaction) return false;
+	for (const int64_t source : merge_sources) {
+		if (!MergeGameMediaRows(merge_target, source, error)) return false;
+	}
 
 	sqlite3_stmt *stmt = nullptr;
 	if (!Prepare(db_, "DELETE FROM launch_profiles WHERE game_id = ?",
@@ -1213,6 +1222,19 @@ bool RaLibrary::SaveLaunchProfile(const LaunchProfile& profile,
 	sqlite3_finalize(stmt);
 
 	return transaction.Commit(error);
+}
+
+bool RaLibrary::FindGameByRaId(uint32_t ra_game_id, int64_t *game_id, std::string *error)
+{
+	sqlite3_stmt *stmt = nullptr;
+	if (!Prepare(db_, "SELECT id FROM games WHERE ra_game_id = ?", &stmt, error)) return false;
+	sqlite3_bind_int64(stmt, 1, ra_game_id);
+	const int rc = sqlite3_step(stmt);
+	*game_id = rc == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
+	const bool ok = rc == SQLITE_ROW || rc == SQLITE_DONE;
+	if (!ok && error != nullptr) *error = sqlite3_errmsg(db_);
+	sqlite3_finalize(stmt);
+	return ok;
 }
 
 bool RaLibrary::LoadGameIdentification(int64_t game_id,
@@ -1676,6 +1698,14 @@ bool RaLibrary::ResolveGameConflict(int64_t game_id,
 bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 	int64_t source_game_id, std::string *error)
 {
+	Transaction transaction(*this, error);
+	return transaction && MergeGameMediaRows(target_game_id, source_game_id, error) &&
+		transaction.Commit(error);
+}
+
+bool RaLibrary::MergeGameMediaRows(int64_t target_game_id,
+	int64_t source_game_id, std::string *error)
+{
 	if (target_game_id <= 0 || source_game_id <= 0 ||
 		target_game_id == source_game_id) {
 		if (error != nullptr) {
@@ -1683,9 +1713,6 @@ bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 		}
 		return false;
 	}
-	Transaction transaction(*this, error);
-	if (!transaction) return false;
-
 	sqlite3_stmt *stmt = nullptr;
 	if (!Prepare(db_, "SELECT 1 FROM games WHERE id = ?",
 		&stmt, error)) {
@@ -1800,7 +1827,7 @@ bool RaLibrary::MergeGameMedia(int64_t target_game_id,
 		return false;
 	}
 
-	return transaction.Commit(error);
+	return true;
 }
 
 bool RaLibrary::ListGames(std::vector<RaLibraryGameListItem> *games,
@@ -2882,47 +2909,58 @@ bool RaLibrary::ListPendingUnlocks(const std::string& account,
 	return rc == SQLITE_DONE;
 }
 
-bool RaLibrary::MarkPendingUnlockAttempt(int64_t record_id,
+bool RaLibrary::PreparePendingUnlockMutation(const char *sql, const RaPendingUnlockRecord& record,
+	sqlite3_stmt **stmt, std::string *error)
+{
+	// SQLite may reuse an ID and an upsert may replace a row in place.
+	const std::string query = std::string(sql) + " WHERE id=?1 AND account=?2"
+		" AND achievement_id=?3 AND hardcore=?4 AND game_hash=?5 AND unlocked_at=?6 AND mac=?7";
+	if (record.id <= 0 || !Prepare(db_, query.c_str(), stmt, error)) return false;
+	sqlite3_bind_int64(*stmt, 1, record.id);
+	sqlite3_bind_text(*stmt, 2, record.account.c_str(), -1, SQLITE_TRANSIENT);
+	sqlite3_bind_int64(*stmt, 3, record.achievement_id);
+	sqlite3_bind_int(*stmt, 4, record.hardcore ? 1 : 0);
+	sqlite3_bind_text(*stmt, 5, record.game_hash.c_str(), -1, SQLITE_TRANSIENT);
+	sqlite3_bind_int64(*stmt, 6, record.unlocked_at);
+	sqlite3_bind_text(*stmt, 7, record.mac.c_str(), -1, SQLITE_TRANSIENT);
+	return true;
+}
+
+bool RaLibrary::MarkPendingUnlockAttempt(const RaPendingUnlockRecord& record,
 	RaPendingUnlockStatus status, const std::string& last_error,
 	std::string *error)
 {
 	sqlite3_stmt *stmt = nullptr;
-	if (record_id <= 0 || (status != RaPendingUnlockStatus::Pending &&
-		status != RaPendingUnlockStatus::Held) ||
-		!Prepare(db_, "UPDATE pending_unlocks SET status=?,"
-		" attempt_count=attempt_count+1, last_error=? WHERE id=?",
-		&stmt, error)) return false;
-	sqlite3_bind_int(stmt, 1, static_cast<int>(status));
-	sqlite3_bind_text(stmt, 2, last_error.c_str(), -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int64(stmt, 3, record_id);
+	if ((status != RaPendingUnlockStatus::Pending && status != RaPendingUnlockStatus::Held) ||
+		!PreparePendingUnlockMutation("UPDATE pending_unlocks SET status=?8,"
+			" attempt_count=attempt_count+1, last_error=?9", record, &stmt, error)) return false;
+	sqlite3_bind_int(stmt, 8, static_cast<int>(status));
+	sqlite3_bind_text(stmt, 9, last_error.c_str(), -1, SQLITE_TRANSIENT);
 	return StepDone(db_, stmt, error);
 }
 
-bool RaLibrary::UpdatePendingUnlockMac(int64_t record_id,
+bool RaLibrary::UpdatePendingUnlockMac(const RaPendingUnlockRecord& record,
 	const std::string& mac, std::string *error)
 {
 	sqlite3_stmt *stmt = nullptr;
 	const bool staged_rotation = mac.size() == 129 && mac[64] == ':' &&
 		IsPendingUnlockMac(mac.substr(0, 64)) && IsPendingUnlockMac(mac.substr(65));
-	if (record_id <= 0 || (!IsPendingUnlockMac(mac) && !staged_rotation) ||
-		!Prepare(db_, "UPDATE pending_unlocks SET mac=? WHERE id=?",
-		&stmt, error)) {
+	if ((!IsPendingUnlockMac(mac) && !staged_rotation) ||
+		!PreparePendingUnlockMutation("UPDATE pending_unlocks SET mac=?8", record, &stmt, error)) {
 		if (error != nullptr && error->empty()) {
 			*error = "invalid pending unlock MAC update";
 		}
 		return false;
 	}
-	sqlite3_bind_text(stmt, 1, mac.c_str(), -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int64(stmt, 2, record_id);
+	sqlite3_bind_text(stmt, 8, mac.c_str(), -1, SQLITE_TRANSIENT);
 	return StepDone(db_, stmt, error);
 }
 
-bool RaLibrary::RemovePendingUnlock(int64_t record_id, std::string *error)
+bool RaLibrary::RemovePendingUnlock(const RaPendingUnlockRecord& record, std::string *error)
 {
 	sqlite3_stmt *stmt = nullptr;
-	if (record_id <= 0 || !Prepare(db_,
-		"DELETE FROM pending_unlocks WHERE id=?", &stmt, error)) return false;
-	sqlite3_bind_int64(stmt, 1, record_id);
+	if (!PreparePendingUnlockMutation("DELETE FROM pending_unlocks", record, &stmt, error))
+		return false;
 	return StepDone(db_, stmt, error);
 }
 

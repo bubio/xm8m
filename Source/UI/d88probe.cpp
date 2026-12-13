@@ -3,6 +3,7 @@
 #include "os.h"
 #include "common.h"
 #include "fileio.h"
+#include "vm/disk.h"
 #include "d88probe.h"
 
 bool ProbeD88Image(const char *filename, int *banks, size_t *name_length)
@@ -46,6 +47,9 @@ bool ProbeD88Image(const char *filename, int *banks, size_t *name_length)
 		add |= (Uint32)header[0x1d];
 		add <<= 8;
 		add |= (Uint32)header[0x1c];
+		if (add > DISK_BUFFER_SIZE) {
+			return false;
+		}
 		if (add < sizeof(header) || offset > 0xffffffffU - add) {
 			break;
 		}

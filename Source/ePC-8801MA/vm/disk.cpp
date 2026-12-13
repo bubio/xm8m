@@ -314,7 +314,7 @@ void DISK::close()
 			trim_buffer();
 			trim_required = false;
 		}
-		if(!write_protected && file_size.d && getcrc32(buffer, file_size.d) != crc32) {
+		if(!protect_state_load && !write_protected && file_size.d && getcrc32(buffer, file_size.d) != crc32) {
 			// write image
 			FILEIO* fio = new FILEIO();
 			int pre_size = 0, post_size = 0;
@@ -1536,14 +1536,36 @@ bool DISK::load_state(FILEIO* state_fio)
 	if(state_fio->FgetUint32() != STATE_VERSION) {
 		return false;
 	}
+	const bool mounted = inserted;
+	const uint32 mounted_size = mounted ? file_size.d : 0;
+	const int mounted_bank = mounted ? file_bank : 0;
+	const uint32 mounted_crc = mounted ? crc32 : 0;
 	state_fio->Fread(buffer, sizeof(buffer), 1);
-	state_fio->Fread(orig_path, sizeof(orig_path), 1);
-	state_fio->Fread(dest_path, sizeof(dest_path), 1);
+	if(protect_state_load) {
+		// DiskManager already opened the disk; keep its resolved paths.
+		state_fio->Fseek(sizeof(orig_path) + sizeof(dest_path), FILEIO_SEEK_CUR);
+	} else {
+		state_fio->Fread(orig_path, sizeof(orig_path), 1);
+		state_fio->Fread(dest_path, sizeof(dest_path), 1);
+	}
 	file_size.d = state_fio->FgetUint32();
 	file_bank = state_fio->FgetInt32();
 	crc32 = state_fio->FgetUint32();
 	state_fio->Fread(fdi_header, sizeof(fdi_header), 1);
 	inserted = state_fio->FgetBool();
+	if(protect_state_load) {
+		if(state_fio->HasError() || inserted != mounted ||
+			(inserted && (file_bank != mounted_bank || file_size.d > sizeof(buffer)))) {
+			return false;
+		}
+		if(inserted && crc32 != mounted_crc) {
+			// The mounted bank can also equal the snapshot if it was flushed since saving.
+			if(file_size.d != mounted_size || getcrc32(buffer, file_size.d) != mounted_crc) {
+				return false;
+			}
+			crc32 = mounted_crc;
+		}
+	}
 	ejected = state_fio->FgetBool();
 	write_protected = state_fio->FgetBool();
 	changed = state_fio->FgetBool();

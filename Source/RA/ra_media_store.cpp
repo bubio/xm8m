@@ -75,6 +75,16 @@ bool ResolveSourcePath(const std::string& source_path, std::string *resolved,
 	return true;
 }
 
+bool ReadRegisteredOriginal(const std::string& source_path, const std::string& expected_md5,
+	std::string *io_path, D88MediaInfo *media, std::string *error)
+{
+	if (!ResolveSourcePath(source_path, io_path, error) ||
+		!ProbeD88File(io_path->c_str(), media, error)) return false;
+	if (media->md5 == expected_md5) return true;
+	if (error != nullptr) *error = "source media does not match registered MD5";
+	return false;
+}
+
 bool CollectRecursiveCandidates(const std::string& folder_path,
 	std::vector<std::string> *m3u_paths, std::vector<std::string> *d88_paths,
 	int *scanned_candidates, std::string *error)
@@ -252,20 +262,9 @@ bool RaMediaStore::ResetWorkingCopy(const std::string& source_path,
 	}
 
 	std::string io_source_path;
-	if (!ResolveSourcePath(source_path, &io_source_path, error)) {
-		return false;
-	}
-
 	D88MediaInfo media;
-	if (!ProbeD88File(io_source_path.c_str(), &media, error)) {
+	if (!ReadRegisteredOriginal(source_path, expected_md5, &io_source_path, &media, error))
 		return false;
-	}
-	if (media.md5 != expected_md5) {
-		if (error != nullptr) {
-			*error = "source media does not match registered MD5";
-		}
-		return false;
-	}
 
 	const std::string media_dir = PlatformPath::JoinPortable(library_->MediaRoot(), media.md5);
 	const std::string target = PlatformPath::JoinPortable(media_dir, "working.d88");
@@ -403,20 +402,17 @@ bool RaMediaStore::ResolveLaunchDisk(int64_t game_id, int drive,
 
 	std::string working_path =
 		PlatformPath::JoinPortable(library_->Root(), record.working_relpath);
-	if (health.health_state == kRaMediaHealthWorkingMissing ||
-		health.health_state == kRaMediaHealthWorkingCorrupt) {
-		if (!ResetWorkingCopy(record.source_locator, record.md5,
-			&working_path, error)) {
-			return false;
-		}
-		if (!CheckMediaHealth(source.media_md5, &health, error)) {
-			return false;
-		}
+	if (health.health_state == kRaMediaHealthWorkingMissing) {
+		std::string source_path;
+		D88MediaInfo original;
+		bool copied = false;
+		if (!ReadRegisteredOriginal(record.source_locator, record.md5,
+			&source_path, &original, error) ||
+			!EnsureWorkingCopy(source_path, original, &working_path, &copied, error) ||
+			!CheckMediaHealth(source.media_md5, &health, error)) return false;
 	}
-	if (!health.working_exists || !health.working_probe_ok) {
-		if (error != nullptr) {
-			*error = "working copy is not available";
-		}
+	if (!health.working_probe_ok) {
+		if (error != nullptr) *error = "cannot read the existing D88 working copy";
 		return false;
 	}
 	if (record.working_relpath.compare(0, 6, "media/") != 0) {
@@ -610,11 +606,14 @@ bool RaMediaStore::EnsureWorkingCopy(const std::string& source_path,
 	*working_path = target;
 	*copied = false;
 
-	if (RaIsRegularFileNoFollow(target)) {
+	RaFileInfo info;
+	if (!GetRaFileInfoNoFollow(target, &info, error)) return false;
+	if (info.kind != RaFileKind::Missing) {
 		D88MediaInfo existing;
-		if (ProbeD88File(target.c_str(), &existing, nullptr)) {
+		if (info.kind == RaFileKind::Regular && ProbeD88File(target.c_str(), &existing, nullptr))
 			return true;
-		}
+		if (error != nullptr) *error = "cannot read the existing D88 working copy";
+		return false;
 	}
 
 	if (!EnsureRaDirectoryTree(library_->TempRoot(), error) ||
@@ -628,7 +627,7 @@ bool RaMediaStore::EnsureWorkingCopy(const std::string& source_path,
 		return false;
 	}
 
-	if (!MoveRaFile(temporary, target, true, error)) {
+	if (!MoveRaFile(temporary, target, false, error)) {
 		RemoveRaFile(temporary, nullptr);
 		return false;
 	}

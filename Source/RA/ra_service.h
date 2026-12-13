@@ -47,6 +47,7 @@ struct RaLoginSnapshot {
 	std::string username;
 	std::string display_name;
 	bool credentials_deleted = false;
+	const std::string& DisplayName() const { return display_name.empty() ? username : display_name; }
 };
 
 struct RaGameSessionSnapshot {
@@ -202,6 +203,7 @@ enum class RaMediaChangeState {
 	Pending,
 	Succeeded,
 	Failed,
+	Rejected,
 };
 
 struct RaMediaChangeSnapshot {
@@ -359,7 +361,7 @@ public:
 	RaMediaChangeSnapshot MediaChangeSnapshot() const;
 	RaLibrarySyncSnapshot LibrarySyncSnapshot() const;
 	RaUnlockSyncSnapshot UnlockSyncSnapshot() const;
-	bool TakeIntegrityFailure(std::string *message);
+	bool TakeSessionFailure(std::string *message);
 	bool HasPendingUnlocks(size_t *count, std::string *error) const;
 	bool DeletePendingUnlocks(std::string *error);
 	std::string RichPresence() const;
@@ -386,6 +388,9 @@ private:
 		SavedToken,
 	};
 
+	bool PrepareLogin(std::string *error);
+	bool StartLogin(LoginKind kind, const std::string& username,
+		const std::string& secret, std::string *error);
 	static uint32_t RC_CCONV ReadNoMemory(uint32_t address, uint8_t *buffer,
 		uint32_t num_bytes, rc_client_t *client);
 	static uint32_t RC_CCONV ReadHostMemory(uint32_t address, uint8_t *buffer,
@@ -446,7 +451,6 @@ private:
 	void InvalidatePendingUnlockSync();
 	void HandleLoadGameCallback(int result, const char *error_message);
 	void HandleMediaChangeCallback(int result, const char *error_message);
-	bool StartClientMediaChange(std::string *error);
 	void HandleLibraryHashesCallback(int result, const char *error_message,
 		rc_client_hash_library_t *list);
 	void HandleKnownHashesCallback(int result,
@@ -505,11 +509,11 @@ private:
 		pending_leaderboard_retries_;
 	PendingAwardContext *pending_unlock_sync_request_ = nullptr;
 	bool canceling_submission_requests_ = false;
-	std::string integrity_failure_;
+	std::string session_failure_;
 	std::map<std::string, bool> library_sync_local_hashes_;
 	std::vector<uint32_t> library_sync_title_game_ids_;
 	size_t library_sync_title_offset_ = 0;
-	std::map<std::string, uint32_t> verified_media_game_ids_;
+	std::map<std::string, uint32_t> session_media_game_ids_;
 	RaKnownHashesState known_hashes_state_ = RaKnownHashesState::None;
 	bool known_hashes_loaded_ = false;
 	std::unordered_map<std::string, uint32_t> known_hashes_;

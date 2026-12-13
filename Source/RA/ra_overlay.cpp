@@ -775,13 +775,7 @@ RaOverlayAction RaOverlay::OnControlKey(RaOverlayKey key)
 			screen_ = RaOverlayScreen::Library;
 			break;
 		case RaOverlayKey::Enter:
-			if (CanLaunchSelectedLibraryGame()) {
-				return RaOverlayAction::OpenLibraryGame;
-			}
-			if (CanResolveSelectedLibraryConflict()) {
-				return RaOverlayAction::ResolveLibraryConflict;
-			}
-			break;
+			return SelectedLibraryAction();
 		case RaOverlayKey::Up:
 		case RaOverlayKey::Down:
 		case RaOverlayKey::Left:
@@ -1246,6 +1240,13 @@ bool RaOverlay::SelectedLibraryGameId(int64_t *game_id) const
 	}
 	*game_id = library_.games[library_.selected_index].game_id;
 	return true;
+}
+
+RaOverlayAction RaOverlay::SelectedLibraryAction() const
+{
+	if (CanLaunchSelectedLibraryGame()) return RaOverlayAction::OpenLibraryGame;
+	if (CanResolveSelectedLibraryConflict()) return RaOverlayAction::ResolveLibraryConflict;
+	return RaOverlayAction::None;
 }
 
 bool RaOverlay::CanLaunchSelectedLibraryGame() const

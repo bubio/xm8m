@@ -698,21 +698,6 @@ if(BUILD_TESTING)
     add_test(NAME ra_library_launch_policy_test
       COMMAND ra_library_launch_policy_test)
 
-    add_executable(ra_auxiliary_mount_commit_policy_test
-      Tests/ra_auxiliary_mount_commit_policy_test.cpp
-    )
-    target_include_directories(ra_auxiliary_mount_commit_policy_test PRIVATE
-      Source/RA)
-    add_test(NAME ra_auxiliary_mount_commit_policy_test
-      COMMAND ra_auxiliary_mount_commit_policy_test)
-
-    add_executable(ra_multi_image_policy_test
-      Tests/ra_multi_image_policy_test.cpp
-    )
-    target_include_directories(ra_multi_image_policy_test PRIVATE Source/RA)
-    add_test(NAME ra_multi_image_policy_test
-      COMMAND ra_multi_image_policy_test)
-
     add_executable(ra_media_eject_policy_test
       Tests/ra_media_eject_policy_test.cpp
     )

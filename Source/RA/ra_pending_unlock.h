@@ -72,13 +72,14 @@ public:
 		int64_t *record_id, std::string *error) = 0;
 	virtual bool ListPendingUnlocks(const std::string& account,
 		std::vector<RaPendingUnlockRecord> *records, std::string *error) = 0;
-	virtual bool MarkPendingUnlockAttempt(int64_t record_id,
+	// Conditional writes treat a missing or replaced record as a successful no-op.
+	virtual bool MarkPendingUnlockAttempt(const RaPendingUnlockRecord& record,
 		RaPendingUnlockStatus status, const std::string& last_error,
 		std::string *error) = 0;
 	// Replace the MAC only (the API token of the account was reissued).
-	virtual bool UpdatePendingUnlockMac(int64_t record_id,
+	virtual bool UpdatePendingUnlockMac(const RaPendingUnlockRecord& record,
 		const std::string& mac, std::string *error) = 0;
-	virtual bool RemovePendingUnlock(int64_t record_id,
+	virtual bool RemovePendingUnlock(const RaPendingUnlockRecord& record,
 		std::string *error) = 0;
 	virtual bool RemovePendingUnlocksForAccount(const std::string& account,
 		std::string *error) = 0;

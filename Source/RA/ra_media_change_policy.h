@@ -41,17 +41,6 @@ enum class RaDiskAction {
 	RejectBusy,
 };
 
-enum class RaDrive2MountAction { Unchanged, Close, OpenBank1 };
-
-// "Open 1&2" of one D88: bank 1 goes to Drive 2, or Drive 2 is closed when
-// the image has a single bank.
-inline RaDrive2MountAction PlanRaPairDrive2(bool open_pair, int target_banks)
-{
-	if (!open_pair) return RaDrive2MountAction::Unchanged;
-	return target_banks > 1 ? RaDrive2MountAction::OpenBank1 :
-		RaDrive2MountAction::Close;
-}
-
 // Only facts which change the media decision. Play mode, connectivity and the
 // entry point are deliberately absent: they never alter the answer.
 struct RaDiskPolicyContext {
@@ -90,23 +79,10 @@ inline RaDiskAction ClassifyRaDiskAction(const RaDiskPolicyContext& input)
 	return RaDiskAction::EnterOfflineAndMount;
 }
 
-inline bool MustPersistRaLaunchProfileForMount(RaDiskRole role)
-{
-	return role == RaDiskRole::Anchor;
-}
-
 // Drive 2 is always independent. Drive 1 must stay while it is identified.
 inline bool CanEjectRaMedia(int drive, bool game_load_pending)
 {
 	return drive == 1 || !game_load_pending;
-}
-
-// A raw D88 drop remains an explicit two-drive request, including the
-// single-bank form which closes Drive 2. All other callers supply their
-// desired Drive 1/2 assignment explicitly.
-inline bool ShouldOpenDroppedD88AsPair(bool is_playlist)
-{
-	return !is_playlist;
 }
 
 } // namespace Xm8Ra

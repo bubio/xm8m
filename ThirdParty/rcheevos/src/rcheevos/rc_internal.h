@@ -3,6 +3,7 @@
 
 #include "rc_runtime_types.h"
 #include "rc_util.h"
+#include <stddef.h>
 
 RC_BEGIN_C_DECLS
 
@@ -120,7 +121,7 @@ RC_ALLOW_ALIGN(char)
 
 #define RC_ALLOC_WITH_TRAILING(container_type, trailing_type, trailing_field, trailing_count, parse) ((container_type*)rc_alloc(\
           (parse)->buffer, &(parse)->offset, \
-          RC_OFFSETOF((*(container_type*)NULL),trailing_field) + trailing_count * sizeof(trailing_type), \
+          offsetof(container_type, trailing_field) + trailing_count * sizeof(trailing_type), \
           RC_ALIGNOF(container_type), &(parse)->scratch, 0))
 #define RC_GET_TRAILING(container_pointer, container_type, trailing_type, trailing_field) (trailing_type*)(&((container_type*)(container_pointer))->trailing_field)
 

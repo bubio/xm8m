@@ -436,11 +436,16 @@ void DiskManager::ProcessMgr()
 	}
 }
 
+void DiskManager::SetStateLoadProtection(bool enabled)
+{
+	upd765a->get_disk_handler(drive)->set_state_load_protection(enabled);
+}
+
 //
 // Load()
 // load state
 //
-void DiskManager::Load(FILEIO *fio)
+bool DiskManager::Load(FILEIO *fio)
 {
 	bool rdy;
 	int bank;
@@ -455,15 +460,13 @@ void DiskManager::Load(FILEIO *fio)
 	next_bank = fio->FgetInt32();
 	next_timer = fio->FgetInt32();
 
-	// open
-	if (rdy == true) {
-		Open(state_path, bank);
-	}
+	const bool ready = !fio->HasError() && (!rdy || Open(state_path, bank));
 
 	// next bank
 	if (next_timer > 0) {
 		vm->close_disk(drive);
 	}
+	return ready;
 }
 
 //

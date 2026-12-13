@@ -148,7 +148,6 @@ test_regex=""
 case "$scope" in
     ui)
         ra_targets+=(ui_test input_test menu_file_routing_test ra_menu_status_test ra_overlay_test ra_text_converter_test)
-        test_regex='^(ui_test|input_test|menu_file_routing_test|ra_menu_status_test|ra_overlay_test|ra_text_converter_test|converter_mac_test)$'
         if [ "$(uname -s)" = "Darwin" ]; then
             ra_targets+=(converter_mac_test)
         fi
@@ -158,22 +157,27 @@ case "$scope" in
             ra_media_probe_test ra_media_change_policy_test ra_disk_transaction_test
 	    ra_media_request_integration_test ra_app_media_integration_test ra_drop_session_scenario_test ra_media_state_matrix_test
             ra_library_launch_policy_test
-            ra_auxiliary_mount_commit_policy_test ra_multi_image_policy_test ra_media_eject_policy_test
+            ra_media_eject_policy_test
             ra_library_store_test ra_seed_library_fixture_test ra_working_media_identity_test)
-	    test_regex='^(media_manager_test|clidisk_test|menu_file_routing_test|d88probe_test|d88fixture_test|d88write_test|fileio_error_test|ra_media_probe_test|ra_media_change_policy_test|ra_disk_transaction_test|ra_media_request_integration_test|ra_app_media_integration_test|ra_drop_session_scenario_test|ra_media_state_matrix_test|verify_ra_script_test|ra_library_launch_policy_test|ra_auxiliary_mount_commit_policy_test|ra_multi_image_policy_test|ra_media_eject_policy_test|ra_library_store_test|ra_seed_library_fixture_test|ra_working_media_identity_test)$'
         ;;
     state)
         ra_targets+=(lifecycle_test audio_test app_state_test host_frame_callback_test event_host_frame_integration_test fileio_error_test setting_persistence_test
             ra_callback_lifetime_test ra_session_state_test ra_session_policy_test ra_state_store_test ra_service_test)
-        test_regex='^(lifecycle_test|audio_test|app_state_test|host_frame_callback_test|event_host_frame_integration_test|fileio_error_test|setting_persistence_test|ra_callback_lifetime_test|ra_session_state_test|ra_session_policy_test|ra_state_store_test|ra_service_test)$'
         ;;
     auth)
         ra_targets+=(ra_dependency_test ra_user_agent_test ra_credentials_http_test ra_service_test)
-        test_regex='^(ra_dependency_test|ra_user_agent_test|ra_credentials_http_test|ra_service_test)$'
         ;;
     full)
         ;;
 esac
+
+if [ "$scope" != "full" ]; then
+    # The scoped test executables have the same CTest names. The disk scope
+    # also runs the shell test, which has no build target.
+    tests=("${ra_targets[@]:1}")
+    if [ "$scope" = "disk" ]; then tests+=(verify_ra_script_test); fi
+    test_regex="$(IFS='|'; echo "^(${tests[*]})$")"
+fi
 
 mkdir_report_parent() {
     report_parent="$(dirname "$report_path")"
@@ -308,8 +312,9 @@ if configure_build "$ra_build_dir"; then
 fi
 
 if [ "$ra_configured" -eq 1 ]; then
-    build_scope "$ra_build_dir" "RA-enabled" "${ra_targets[@]}"
-    test_scope "$ra_build_dir" "RA-enabled" "$test_regex"
+    if build_scope "$ra_build_dir" "RA-enabled" "${ra_targets[@]}"; then
+        test_scope "$ra_build_dir" "RA-enabled" "$test_regex"
+    fi
 fi
 
 run_step "Branch whitespace check" git -C "$repo_root" \

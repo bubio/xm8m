@@ -2778,6 +2778,25 @@ rc_client_game_hash_t* rc_client_find_game_hash(rc_client_t* client, const char*
   return game_hash;
 }
 
+int rc_client_get_cached_game_id(rc_client_t* client, const char* hash, uint32_t* game_id)
+{
+  const rc_client_game_hash_t* entry;
+  int known = 0;
+
+  rc_mutex_lock(&client->state.mutex);
+  for (entry = client->hashes; entry != NULL; entry = entry->next) {
+    if (strcasecmp(entry->hash, hash) == 0) {
+      if (entry->game_id != RC_CLIENT_UNKNOWN_GAME_ID) {
+        *game_id = entry->game_id;
+        known = 1;
+      }
+      break;
+    }
+  }
+  rc_mutex_unlock(&client->state.mutex);
+  return known;
+}
+
 void rc_client_add_game_hash(rc_client_t* client, const char* hash, uint32_t game_id)
 {
   /* store locally, even if passing to external client */

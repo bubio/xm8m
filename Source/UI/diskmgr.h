@@ -75,7 +75,8 @@ public:
 										// change disk bank
 	void ProcessMgr();
 										// change disk bank (timer)
-	void Load(FILEIO *fio);
+	void SetStateLoadProtection(bool enabled);
+	bool Load(FILEIO *fio);
 										// load state
 	void Save(FILEIO *fio);
 										// save state

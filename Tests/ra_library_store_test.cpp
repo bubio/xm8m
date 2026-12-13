@@ -244,15 +244,19 @@ int main()
 	const std::string first_mac = pending.mac;
 	Check(library.EnqueuePendingUnlock(pending, &pending_id, &error) &&
 		pending_id > 0, "enqueue pending unlock before network submission");
-	Check(library.MarkPendingUnlockAttempt(pending_id,
+	pending.id = pending_id;
+	Check(library.MarkPendingUnlockAttempt(pending,
 		Xm8Ra::RaPendingUnlockStatus::Held, "refused", &error),
 		"set the first pending unlock aside");
+	const auto original = pending;
 	int64_t duplicate_id = 0;
 	pending.unlocked_at += 60;
 	pending.mac = Xm8Ra::ComputeRaPendingUnlockMac("outbox-token", pending);
 	Check(pending.mac != first_mac, "the MAC covers the unlock time");
 	Check(library.EnqueuePendingUnlock(pending, &duplicate_id, &error) &&
 		duplicate_id == pending_id, "deduplicate pending unlock identity");
+	Check(library.RemovePendingUnlock(original, &error),
+		"completion of an older unlock leaves its same-ID replacement in the outbox");
 	size_t pending_count = 0;
 	Check(library.CountPendingUnlocks(pending.account, &pending_count, &error) &&
 		pending_count == 1, "pending unlock unique key enforced");
@@ -267,11 +271,11 @@ int main()
 		Xm8Ra::RaPendingUnlockStatus::Pending &&
 		pending_records[0].last_error.empty(),
 		"a repeated unlock makes a set-aside record sendable again");
-	Check(!library.UpdatePendingUnlockMac(pending_id, "short", &error),
+	Check(!library.UpdatePendingUnlockMac(pending, "short", &error),
 		"a malformed MAC cannot replace a stored one");
 	const std::string reissued_mac =
 		Xm8Ra::ComputeRaPendingUnlockMac("reissued-token", pending);
-	Check(library.UpdatePendingUnlockMac(pending_id,
+	Check(library.UpdatePendingUnlockMac(pending,
 		pending.mac + ":" + reissued_mac, &error) &&
 		library.ListPendingUnlocks(pending.account, &pending_records, &error) &&
 		pending_records.size() == 1 &&
@@ -279,7 +283,7 @@ int main()
 		Xm8Ra::VerifyRaPendingUnlockMac("reissued-token", pending_records[0]) &&
 		!Xm8Ra::VerifyRaPendingUnlockMac("unrelated-token", pending_records[0]),
 		"a staged rotation remains verifiable with either token in SQLite");
-	Check(library.UpdatePendingUnlockMac(pending_id, reissued_mac, &error) &&
+	Check(library.UpdatePendingUnlockMac(pending_records[0], reissued_mac, &error) &&
 		library.ListPendingUnlocks(pending.account, &pending_records, &error) &&
 		pending_records.size() == 1 &&
 		!Xm8Ra::VerifyRaPendingUnlockMac("outbox-token", pending_records[0]) &&
@@ -295,7 +299,8 @@ int main()
 	Check(ExecSql(library.DatabasePath(),
 		"UPDATE pending_unlocks SET hardcore = 1 WHERE account = 'outbox-user';",
 		&error), "restore the edited record");
-	Check(library.MarkPendingUnlockAttempt(pending_id,
+	pending.mac = reissued_mac;
+	Check(library.MarkPendingUnlockAttempt(pending,
 		Xm8Ra::RaPendingUnlockStatus::Pending, "transport", &error),
 		"record pending unlock retry");
 
