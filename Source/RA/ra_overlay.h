@@ -293,6 +293,7 @@ public:
 	RaOverlayAction SubmitLoginCredentials(const char *username,
 		const char *password);
 	bool SelectedLibraryGameId(int64_t *game_id) const;
+	RaOverlayAction SelectedLibraryAction() const;
 	bool CanLaunchSelectedLibraryGame() const;
 	bool CanResolveSelectedLibraryConflict() const;
 	bool OpenSelectedLibraryGameDetail();

@@ -25,10 +25,8 @@ public:
 	bool Abandon(uint64_t request_id);
 	void CancelAll();
 	void AbortAllWithoutCallbacks();
-	void AdvanceGeneration();
 
 	size_t PendingCount() const;
-	uint64_t CurrentGeneration() const;
 	uint64_t LastIssuedRequestId() const;
 
 	static void RC_CCONV ServerCall(const rc_api_request_t *request,
@@ -42,12 +40,10 @@ private:
 	struct PendingCall {
 		rc_client_server_callback_t callback = nullptr;
 		void *callback_data = nullptr;
-		uint64_t generation = 0;
 	};
 
 	RaHttpClient *http_client_ = nullptr;
 	uint64_t next_request_id_ = 1;
-	uint64_t current_generation_ = 1;
 	uint64_t last_issued_request_id_ = 0;
 	std::map<uint64_t, PendingCall> pending_;
 };

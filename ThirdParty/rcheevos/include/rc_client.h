@@ -322,6 +322,10 @@ typedef struct rc_client_game_t {
  */
 RC_EXPORT const rc_client_game_t* RC_CCONV rc_client_get_game_info(const rc_client_t* client);
 
+/* XM8 extension: returns nonzero for a cached result, including game ID 0
+ * for a hash that the server identified as unregistered. */
+RC_EXPORT int RC_CCONV rc_client_get_cached_game_id(rc_client_t* client, const char* hash, uint32_t* game_id);
+
 /**
  * Gets the URL for the game image.
  * Returns RC_OK on success.

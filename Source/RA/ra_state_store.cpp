@@ -98,30 +98,10 @@ bool IsMd5(const std::string& value)
 	return true;
 }
 
-std::string ParentPath(const std::string& path)
+bool ValidatePayload(const RaStateRecord& record, std::string *error)
 {
-	const size_t slash = path.find_last_of("/\\");
-	return slash == std::string::npos ? std::string() : path.substr(0, slash);
-}
-
-} // namespace
-
-bool BuildRaState(const RaStateRecord& record, std::vector<uint8_t> *bytes,
-	std::string *error)
-{
-	if (bytes != nullptr) bytes->clear();
-	if (bytes == nullptr || !IsMd5(record.anchor_md5)) {
+	if (!IsMd5(record.anchor_md5)) {
 		SetError(error, "invalid RA state media MD5");
-		return false;
-	}
-	if (record.progress.size() > kRaStateMaxProgressSize ||
-		record.progress.size() > std::numeric_limits<uint32_t>::max()) {
-		SetError(error, "RA progress is too large");
-		return false;
-	}
-	if (record.body.size() > kRaStateMaxFileSize - kFixedChunkSize -
-		kFooterSize - record.progress.size()) {
-		SetError(error, "RA state body is too large");
 		return false;
 	}
 	if (record.mode == RaStateMode::Casual ||
@@ -145,6 +125,36 @@ bool BuildRaState(const RaStateRecord& record, std::vector<uint8_t> *bytes,
 		SetError(error, "unknown RA state mode");
 		return false;
 	}
+	return true;
+}
+
+std::string ParentPath(const std::string& path)
+{
+	const size_t slash = path.find_last_of("/\\");
+	return slash == std::string::npos ? std::string() : path.substr(0, slash);
+}
+
+} // namespace
+
+bool BuildRaState(const RaStateRecord& record, std::vector<uint8_t> *bytes,
+	std::string *error)
+{
+	if (bytes != nullptr) bytes->clear();
+	if (bytes == nullptr) {
+		SetError(error, "missing RA state output");
+		return false;
+	}
+	if (record.progress.size() > kRaStateMaxProgressSize ||
+		record.progress.size() > std::numeric_limits<uint32_t>::max()) {
+		SetError(error, "RA progress is too large");
+		return false;
+	}
+	if (record.body.size() > kRaStateMaxFileSize - kFixedChunkSize -
+		kFooterSize - record.progress.size()) {
+		SetError(error, "RA state body is too large");
+		return false;
+	}
+	if (!ValidatePayload(record, error)) return false;
 
 	const uint64_t body_size = record.body.size();
 	const uint64_t chunk_size64 = kFixedChunkSize + record.progress.size();
@@ -279,23 +289,7 @@ bool ParseRaState(const std::vector<uint8_t>& bytes, RaStateRecord *record,
 	parsed.body.assign(bytes.begin(), bytes.begin() + chunk_offset);
 	parsed.progress.assign(bytes.begin() + chunk_offset + kProgressOffset,
 		bytes.begin() + chunk_offset + kProgressOffset + progress_size);
-	if (!IsMd5(parsed.anchor_md5)) {
-		SetError(error, "invalid RA state media MD5");
-		return false;
-	}
-	if (((parsed.mode == RaStateMode::Casual ||
-		parsed.mode == RaStateMode::HardcoreDebug) &&
-		(parsed.game_id == 0 || parsed.progress.empty() ||
-		 !IsMd5(parsed.active_media_hash))) ||
-		(parsed.mode == RaStateMode::Offline &&
-		(parsed.game_id != 0 || !parsed.progress.empty() ||
-		 !parsed.active_media_hash.empty())) ||
-		(parsed.mode != RaStateMode::Casual &&
-		parsed.mode != RaStateMode::HardcoreDebug &&
-		parsed.mode != RaStateMode::Offline)) {
-		SetError(error, "invalid RA state mode payload");
-		return false;
-	}
+	if (!ValidatePayload(parsed, error)) return false;
 	*record = std::move(parsed);
 	SetError(error, std::string());
 	return true;

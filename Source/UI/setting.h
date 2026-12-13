@@ -78,7 +78,8 @@ public:
 										// constructor
 	virtual ~Setting();
 										// destructor
-	bool Init();
+	bool InitPaths();
+	void LoadInitialSettings();
 										// initialize
 	void Deinit();
 										// deinitialize

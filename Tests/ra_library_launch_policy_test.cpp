@@ -1,4 +1,3 @@
-#include "ra_disk_transaction.h"
 #include "ra_media_change_policy.h"
 #include <cstdlib>
 #include <iostream>
@@ -27,14 +26,5 @@ int main()
 			"Library Drive 2 is a local mount in every session state");
 	}
 
-	// Only a logged-in service which cannot reach RA starts locally.
-	check(ShouldForceLibraryOfflineForRa(true, true, true, false),
-		"unreachable logged-in launch starts Offline");
-	check(!ShouldForceLibraryOfflineForRa(true, true, true, true),
-		"reachable launch identifies the game");
-	check(!ShouldForceLibraryOfflineForRa(true, true, false, false),
-		"logged-out launch follows the normal login path");
-	check(!ShouldForceLibraryOfflineForRa(false, true, true, false),
-		"RA OFF never forces an RA Offline session");
 	return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

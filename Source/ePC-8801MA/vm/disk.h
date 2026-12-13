@@ -58,6 +58,7 @@ private:
 	int file_bank;
 	uint32 crc32;
 	bool trim_required;
+	bool protect_state_load = false;
 	bool temporary;
 	uint8 fdi_header[4096];
 	
@@ -216,6 +217,7 @@ public:
 	int drive_num;
 	
 	// state
+	void set_state_load_protection(bool enabled) { protect_state_load = enabled; }
 	void save_state(FILEIO* state_fio);
 	bool load_state(FILEIO* state_fio);
 };

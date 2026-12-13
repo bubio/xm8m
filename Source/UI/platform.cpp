@@ -15,6 +15,15 @@
 #include <windows.h>
 #endif // _WIN32
 
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <string>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
+
 #include "os.h"
 #include "common.h"
 #include "classes.h"
@@ -109,6 +118,52 @@ Platform::Platform(App *a)
 Platform::~Platform()
 {
 	Deinit();
+#if defined(_WIN32)
+	if (mutex_handle != NULL) CloseHandle((HANDLE)mutex_handle);
+#elif defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+	if (settings_lock_fd >= 0) close(settings_lock_fd);
+#endif
+}
+
+bool Platform::LockSettingsDirectory(const char *directory)
+{
+#if defined(_WIN32) && defined(UNICODE)
+	(void)directory;
+	HANDLE mutex = CreateMutexW(NULL, TRUE, L"XM8");
+	if (mutex == NULL) {
+		SDL_SetError("Cannot create XM8 settings mutex");
+		return false;
+	}
+	if (GetLastError() == ERROR_ALREADY_EXISTS) {
+		CloseHandle(mutex);
+		SDL_SetError("XM8 is already running");
+		return false;
+	}
+	mutex_handle = mutex;
+#elif defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+	const std::string path = std::string(directory) + "xm8.lock";
+	const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+	if (fd < 0) {
+		SDL_SetError("Cannot open XM8 settings lock: %s", std::strerror(errno));
+		return false;
+	}
+	int result;
+	do {
+		result = flock(fd, LOCK_EX | LOCK_NB);
+	} while (result < 0 && errno == EINTR);
+	if (result < 0) {
+		const int error = errno;
+		close(fd);
+		if (error == EWOULDBLOCK) SDL_SetError("XM8 is already using this settings directory");
+		else SDL_SetError("Cannot lock XM8 settings directory: %s", std::strerror(error));
+		return false;
+	}
+	// Keep the file in place so all processes lock the same inode.
+	settings_lock_fd = fd;
+#else
+	(void)directory;
+#endif
+	return true;
 }
 
 //
@@ -118,21 +173,10 @@ Platform::~Platform()
 bool Platform::Init(SDL_Window *window)
 {
 #if defined(_WIN32) && defined(UNICODE)
-	HANDLE hMutex;
 	HINSTANCE hInstance;
 	HWND hWnd;
 	HANDLE hImage;
 	SDL_SysWMinfo info;
-
-	// create mutex
-	hMutex = CreateMutexW(NULL, TRUE, L"XM8");
-	if (hMutex == NULL) {
-		return false;
-	}
-	if (GetLastError() == ERROR_ALREADY_EXISTS) {
-		return false;
-	}
-	mutex_handle = (void*)hMutex;
 
 	// get current module instance
 	hInstance = GetModuleHandle(NULL);
@@ -211,11 +255,6 @@ void Platform::Deinit()
 		find_data = NULL;
 	}
 
-	// mutex handle
-	if (mutex_handle != NULL) {
-		CloseHandle((HANDLE)mutex_handle);
-		mutex_handle = NULL;
-	}
 #endif // _WIN32
 
 #if defined(__linux__) || defined(__APPLE__)

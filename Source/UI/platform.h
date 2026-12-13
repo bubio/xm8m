@@ -23,6 +23,7 @@ public:
 										// constructor
 	virtual ~Platform();
 										// destructor
+	bool LockSettingsDirectory(const char *directory);
 	bool Init(SDL_Window *window);
 										// initialize
 	void Deinit();
@@ -52,6 +53,9 @@ public:
 private:
 	App *app;
 										// app
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+	int settings_lock_fd = -1;
+#endif
 #ifdef _WIN32
 	void *mutex_handle;
 										// HANDLE

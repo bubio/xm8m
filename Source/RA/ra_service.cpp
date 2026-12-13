@@ -1,4 +1,5 @@
 #include "ra_service.h"
+#include "ra_media_change_policy.h"
 #include "ra_state_store.h"
 
 #include "rc_error.h"
@@ -109,21 +110,9 @@ bool ParseSigned(const std::string& value, int32_t *number)
 bool IsRetryableSubmissionResponse(const rc_api_server_response_t *response)
 {
 	if (response == nullptr) return false;
-	switch (response->http_status_code) {
-	case 429:
-	case 502:
-	case 503:
-	case 504:
-	case 521:
-	case 522:
-	case 523:
-	case 524:
-	case 525:
-	case RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR:
-		return true;
-	default:
-		return false;
-	}
+	const int status = response->http_status_code;
+	return status == 408 || status == 429 || (status >= 500 && status < 600) ||
+		status == RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR;
 }
 
 bool IsSuccessfulHttpResponse(const rc_api_server_response_t *response)
@@ -345,11 +334,8 @@ void CopySubset(RaSubsetEvent *target, const rc_client_subset_t *subset)
 
 struct RaService::PendingAwardContext {
 	RaService *service = nullptr;
-	int64_t record_id = 0;
-	uint32_t achievement_id = 0;
+	RaPendingUnlockRecord record;
 	uint64_t request_id = 0;
-	uint64_t generation = 0;
-	std::string account;
 	rc_client_server_callback_t callback = nullptr;
 	void *callback_data = nullptr;
 };
@@ -357,7 +343,6 @@ struct RaService::PendingAwardContext {
 struct RaService::PendingLeaderboardContext {
 	RaService *service = nullptr;
 	uint64_t request_id = 0;
-	uint64_t generation = 0;
 	std::string account;
 	std::string url;
 	std::string post_data;
@@ -419,8 +404,7 @@ bool RaService::IsReady() const
 		credentials_ != nullptr && pending_unlock_store_ != nullptr;
 }
 
-bool RaService::BeginLoginWithPassword(const std::string& username,
-	const std::string& password, std::string *error)
+bool RaService::PrepareLogin(std::string *error)
 {
 	if (!IsReady()) {
 		if (error != nullptr) {
@@ -436,69 +420,45 @@ bool RaService::BeginLoginWithPassword(const std::string& username,
 	}
 
 	AbortLoginInProgress();
+	return true;
+}
+
+bool RaService::StartLogin(LoginKind kind, const std::string& username,
+	const std::string& secret, std::string *error)
+{
 	login_ = RaLoginSnapshot();
 	login_.state = RaLoginState::LoginPending;
 	login_.username = username;
-	login_kind_ = LoginKind::Password;
-
-	rc_client_async_handle_t *handle = rc_client_begin_login_with_password(
-		client_, username.c_str(), password.c_str(), LoginCallback, this);
-	if (handle == nullptr && login_.state == RaLoginState::LoginPending) {
-		login_async_handle_ = nullptr;
-		SetFailed(RC_INVALID_STATE, "Login did not start");
-		if (error != nullptr) {
-			*error = login_.message;
-		}
+	login_kind_ = kind;
+	const auto begin = kind == LoginKind::Password ?
+		rc_client_begin_login_with_password : rc_client_begin_login_with_token;
+	login_async_handle_ = begin(client_, username.c_str(), secret.c_str(), LoginCallback, this);
+	if (login_async_handle_ == nullptr && login_.state == RaLoginState::LoginPending) {
+		SetFailed(RC_INVALID_STATE, kind == LoginKind::Password ?
+			"Login did not start" : "Saved token login did not start");
+		if (error != nullptr) *error = login_.message;
 		return false;
 	}
-	login_async_handle_ = handle;
-
 	return true;
+}
+
+bool RaService::BeginLoginWithPassword(const std::string& username,
+	const std::string& password, std::string *error)
+{
+	return PrepareLogin(error) && StartLogin(LoginKind::Password, username, password, error);
 }
 
 bool RaService::BeginLoginWithSavedToken(std::string *error)
 {
-	if (!IsReady()) {
-		if (error != nullptr) {
-			*error = "RA service is not ready";
-		}
-		return false;
-	}
-	if (login_.state == RaLoginState::LoggedIn) {
-		if (error != nullptr) {
-			*error = "logout is required before changing account";
-		}
-		return false;
-	}
-
-	AbortLoginInProgress();
+	if (!PrepareLogin(error)) return false;
 	RaCredentials credentials;
 	if (!credentials_->Load(&credentials, error)) {
 		login_ = RaLoginSnapshot();
-		login_.state = RaLoginState::LoggedOut;
 		return false;
 	}
-
-	login_ = RaLoginSnapshot();
-	login_.state = RaLoginState::LoginPending;
-	login_.username = credentials.username;
-	login_kind_ = LoginKind::SavedToken;
-
-	rc_client_async_handle_t *handle = rc_client_begin_login_with_token(
-		client_, credentials.username.c_str(), credentials.token.c_str(),
-		LoginCallback, this);
+	const bool started = StartLogin(LoginKind::SavedToken, credentials.username, credentials.token, error);
 	credentials_->ClearSecret(&credentials);
-	if (handle == nullptr && login_.state == RaLoginState::LoginPending) {
-		login_async_handle_ = nullptr;
-		SetFailed(RC_INVALID_STATE, "Saved token login did not start");
-		if (error != nullptr) {
-			*error = login_.message;
-		}
-		return false;
-	}
-	login_async_handle_ = handle;
-
-	return true;
+	return started;
 }
 
 bool RaService::BeginPendingUnlockSync(std::string *error)
@@ -588,7 +548,7 @@ bool RaService::CollectSendablePendingUnlocks(
 			sendable->push_back(record);
 			continue;
 		}
-		if (!pending_unlock_store_->MarkPendingUnlockAttempt(record.id,
+		if (!pending_unlock_store_->MarkPendingUnlockAttempt(record,
 			RaPendingUnlockStatus::Held,
 			"pending unlock failed its integrity check", error)) {
 			if (error->empty()) {
@@ -708,7 +668,6 @@ bool RaService::BeginLoadGameByHash(const std::string& hash, std::string *error)
 
 	CancelPendingAwardRequests();
 	CancelPendingLeaderboardRequests();
-	http_bridge_->AdvanceGeneration();
 	const int64_t library_game_id = session_state_ == RaSessionState::Starting ?
 		game_session_.library_game_id : 0;
 	RaGameSessionSnapshot loading;
@@ -731,24 +690,6 @@ bool RaService::BeginLoadGameByHash(const std::string& hash, std::string *error)
 	}
 
 	return true;
-}
-
-bool RaService::StartClientMediaChange(std::string *error)
-{
-	rc_client_async_handle_t *handle = rc_client_begin_change_media(
-		client_, media_change_.hash.c_str(), MediaChangeCallback, this);
-	media_change_async_handle_ = handle;
-	if (handle == nullptr &&
-		media_change_.state == RaMediaChangeState::Pending) {
-		media_change_.state = RaMediaChangeState::Failed;
-		media_change_.result = RC_INVALID_STATE;
-		media_change_.message = "RA media change did not start";
-		if (error != nullptr) {
-			*error = media_change_.message;
-		}
-		return false;
-	}
-	return media_change_.state != RaMediaChangeState::Failed;
 }
 
 void RaService::ClearMediaChangeResult()
@@ -843,10 +784,10 @@ RaHashLookup RaService::LookupMediaHash(const std::string& hash,
 	uint32_t *game_id) const
 {
 	if (game_id != nullptr) *game_id = 0;
-	const auto verified = verified_media_game_ids_.find(hash);
-	if (verified != verified_media_game_ids_.end()) {
-		if (game_id != nullptr) *game_id = verified->second;
-		return RaHashLookup::Registered;
+	const auto resolved = session_media_game_ids_.find(hash);
+	if (resolved != session_media_game_ids_.end()) {
+		if (game_id != nullptr) *game_id = resolved->second;
+		return resolved->second == 0 ? RaHashLookup::Unregistered : RaHashLookup::Registered;
 	}
 	// A refresh in progress keeps answering from the previous list.
 	if (!known_hashes_loaded_) {
@@ -877,15 +818,18 @@ bool RaService::SetActiveMediaForCurrentGame(const std::string& hash,
 	// The caller has already classified this hash as the running game.
 	CancelMediaChange();
 	game_session_.hash = hash;
-	verified_media_game_ids_[hash] = game_session_.game_id;
 	if (login_.state != RaLoginState::LoggedIn) {
 		return true;
 	}
 	media_change_ = RaMediaChangeSnapshot();
 	media_change_.state = RaMediaChangeState::Pending;
 	media_change_.hash = hash;
-	// Best effort: a failed notification never ends the session.
-	StartClientMediaChange(nullptr);
+	media_change_async_handle_ = rc_client_begin_change_media(
+		client_, hash.c_str(), MediaChangeCallback, this);
+	if (media_change_async_handle_ == nullptr &&
+		media_change_.state == RaMediaChangeState::Pending) {
+		HandleMediaChangeCallback(RC_INVALID_STATE, "RA media change did not start");
+	}
 	return true;
 }
 
@@ -1015,7 +959,7 @@ void RaService::DrainHttp()
 bool RaService::DoFrame()
 {
 	if (!IsReady() || game_session_.state != RaGameSessionState::Loaded ||
-		!integrity_failure_.empty()) {
+		!session_failure_.empty()) {
 		return false;
 	}
 
@@ -1159,7 +1103,7 @@ void RaService::UnloadGame(RaSessionSignal signal)
 	game_session_ = RaGameSessionSnapshot();
 	leaderboard_entries_ = RaLeaderboardEntriesSnapshot();
 	media_change_ = RaMediaChangeSnapshot();
-	verified_media_game_ids_.clear();
+	session_media_game_ids_.clear();
 	rich_presence_.clear();
 }
 
@@ -1169,7 +1113,8 @@ bool RaService::Logout(bool delete_pending, std::string *error)
 	CancelPendingAwardRequests();
 	CancelPendingLeaderboardRequests();
 	AbortLoginInProgress();
-	UnloadGame(RaSessionSignal::SessionInvalidated);
+	UnloadGame(session_state_ == RaSessionState::Ready ?
+		RaSessionSignal::StopGame : RaSessionSignal::SessionInvalidated);
 	ForgetKnownHashes();
 
 	std::string cleanup_error;
@@ -1256,11 +1201,11 @@ RaUnlockSyncSnapshot RaService::UnlockSyncSnapshot() const
 	return unlock_sync_;
 }
 
-bool RaService::TakeIntegrityFailure(std::string *message)
+bool RaService::TakeSessionFailure(std::string *message)
 {
-	if (integrity_failure_.empty()) return false;
-	if (message != nullptr) *message = integrity_failure_;
-	integrity_failure_.clear();
+	if (session_failure_.empty()) return false;
+	if (message != nullptr) *message = session_failure_;
+	session_failure_.clear();
 	return true;
 }
 
@@ -1561,7 +1506,7 @@ bool RaService::InterceptAwardRequest(const rc_api_request_t *request,
 		if (std::strstr(request->post_data, "awardachievement") == nullptr) {
 			return false;
 		}
-		integrity_failure_ = "malformed award request was blocked";
+		session_failure_ = "malformed award request was blocked";
 		CompleteSubmissionCallback(callback, callback_data,
 			"Malformed achievement submission was blocked");
 		return true;
@@ -1582,7 +1527,7 @@ bool RaService::InterceptAwardRequest(const rc_api_request_t *request,
 		fields["u"] == login_.username && fields["u"] == user->username &&
 		fields["t"] == user->token && IsMd5Hex(fields["m"]);
 	if (!valid) {
-		integrity_failure_ = "award request could not be saved safely";
+		session_failure_ = "award request could not be saved safely";
 		CompleteSubmissionCallback(callback, callback_data,
 			"Achievement submission could not be saved safely");
 		return true;
@@ -1598,7 +1543,7 @@ bool RaService::InterceptAwardRequest(const rc_api_request_t *request,
 	record.mac = ComputeRaPendingUnlockMac(user->token, record);
 	std::string error;
 	if (!pending_unlock_store_->EnqueuePendingUnlock(record, &record.id, &error)) {
-		integrity_failure_ = error.empty() ?
+		session_failure_ = error.empty() ?
 			"pending unlock storage failed" : error;
 		CompleteSubmissionCallback(callback, callback_data,
 			"Achievement submission could not be persisted");
@@ -1622,10 +1567,7 @@ bool RaService::SendAward(const rc_api_request_t *request,
 	}
 	auto context = std::make_unique<PendingAwardContext>();
 	context->service = this;
-	context->record_id = record.id;
-	context->achievement_id = record.achievement_id;
-	context->generation = http_bridge_->CurrentGeneration();
-	context->account = record.account;
+	context->record = record;
 	context->callback = callback;
 	context->callback_data = callback_data;
 	const uint64_t id = http_bridge_->BeginServerCall(
@@ -1675,7 +1617,6 @@ bool RaService::InterceptLeaderboardSubmission(const rc_api_request_t *request,
 
 	PendingLeaderboardContext *context = new PendingLeaderboardContext();
 	context->service = this;
-	context->generation = http_bridge_->CurrentGeneration();
 	context->account = login_.username;
 	context->url = request->url;
 	context->has_post_data = request->post_data != nullptr;
@@ -1824,8 +1765,7 @@ void RC_CCONV RaService::PendingLeaderboardCallback(
 		pending->second == context) {
 		service->pending_leaderboard_requests_.erase(pending);
 	}
-	if (context->generation != service->http_bridge_->CurrentGeneration() ||
-		context->account != service->login_.username) {
+	if (context->account != service->login_.username) {
 		std::unique_ptr<PendingLeaderboardContext> owned(context);
 		service->CompleteCanceledPendingLeaderboard(owned.get());
 		return;
@@ -1867,8 +1807,7 @@ void RC_CCONV RaService::PendingAwardCallback(
 	const bool live = context->callback != nullptr;
 	if (live) service->pending_award_requests_.erase(context->request_id);
 	else service->pending_unlock_sync_request_ = nullptr;
-	if (context->generation != service->http_bridge_->CurrentGeneration() ||
-		context->account != service->login_.username) {
+	if (context->record.account != service->login_.username) {
 		service->CompleteCanceledPendingAward(context.get());
 		return;
 	}
@@ -1876,15 +1815,27 @@ void RC_CCONV RaService::PendingAwardCallback(
 	rc_api_award_achievement_response_t response = {};
 	const int result = rc_api_process_award_achievement_server_response(
 		&response, server_response);
+	if (server_response->http_status_code == 401 ||
+		result == RC_INVALID_CREDENTIALS || result == RC_EXPIRED_TOKEN) {
+		rc_api_destroy_award_achievement_response(&response);
+		// Keep the signed record and its token for the next password login.
+		service->CompleteCanceledPendingAward(context.get(), "Sign in again to send retained achievements");
+		service->UnloadGame(RaSessionSignal::SessionInvalidated);
+		service->AbortLoginInProgress();
+		service->SetFailed(RC_EXPIRED_TOKEN, "sign in again to send retained achievements");
+		service->session_failure_ = service->login_.message;
+		return;
+	}
+
 	const bool accepted = IsSuccessfulHttpResponse(server_response) &&
 		result == RC_OK && response.response.succeeded &&
 		(IsAlreadyAwardedResponse(response) ||
-		response.awarded_achievement_id == context->achievement_id);
-	const bool mismatch = result == RC_OK &&
-		response.response.succeeded && !accepted;
-	const int http_status = server_response->http_status_code;
-	const bool retry = (http_status >= 500 && http_status < 600) ||
-		IsRetryableSubmissionResponse(server_response) ||
+		response.awarded_achievement_id == context->record.achievement_id);
+	const bool mismatch = result == RC_OK && response.response.succeeded &&
+		response.awarded_achievement_id != 0 && !accepted;
+	// A parser or transport error can carry a diagnostic, but it has no API verdict.
+	const bool retry = IsRetryableSubmissionResponse(server_response) ||
+		result == RC_NO_RESPONSE || result == RC_INVALID_JSON ||
 		(!accepted && !mismatch && response.response.error_message == nullptr);
 	const std::string message = mismatch ? "award response achievement ID mismatch" :
 		(response.response.error_message != nullptr ?
@@ -1893,13 +1844,13 @@ void RC_CCONV RaService::PendingAwardCallback(
 
 	std::string error;
 	const bool recorded = accepted ?
-		service->pending_unlock_store_->RemovePendingUnlock(context->record_id, &error) :
-		service->pending_unlock_store_->MarkPendingUnlockAttempt(context->record_id,
+		service->pending_unlock_store_->RemovePendingUnlock(context->record, &error) :
+		service->pending_unlock_store_->MarkPendingUnlockAttempt(context->record,
 			retry ? RaPendingUnlockStatus::Pending : RaPendingUnlockStatus::Held,
 			message, &error);
 	auto& sync = service->unlock_sync_;
 	if (!recorded) {
-		service->integrity_failure_ = error.empty() ?
+		service->session_failure_ = error.empty() ?
 			"pending unlock result could not be recorded" : error;
 	}
 	if (retry) {
@@ -1908,7 +1859,7 @@ void RC_CCONV RaService::PendingAwardCallback(
 		const size_t held = sync.held;
 		sync = RaUnlockSyncSnapshot();
 		sync.held = held;
-		sync.message = recorded ? message : service->integrity_failure_;
+		sync.message = recorded ? message : service->session_failure_;
 	}
 	else if (recorded) {
 		if (!accepted) {
@@ -1924,7 +1875,7 @@ void RC_CCONV RaService::PendingAwardCallback(
 	}
 	else if (!live) {
 		sync.state = RaUnlockSyncState::Failed;
-		sync.message = service->integrity_failure_;
+		sync.message = service->session_failure_;
 	}
 
 	if (live && (retry || mismatch)) {
@@ -2012,7 +1963,7 @@ void RaService::HandleLoadGameCallback(int result, const char *error_message)
 	game_session_.title = game->title != nullptr ? game->title : "";
 	game_session_.hash = game->hash != nullptr ? game->hash : game_session_.hash;
 	game_session_.badge_url = game->badge_url != nullptr ? game->badge_url : "";
-	verified_media_game_ids_[game_session_.hash] = game_session_.game_id;
+	session_media_game_ids_[game_session_.hash] = game_session_.game_id;
 	UpdateRichPresenceEvent();
 }
 
@@ -2025,6 +1976,15 @@ void RaService::HandleMediaChangeCallback(int result,
 	media_change_async_handle_ = nullptr;
 	media_change_.result = result;
 	media_change_.message = error_message != nullptr ? error_message : "";
+	uint32_t media_game_id = 0;
+	if (rc_client_get_cached_game_id(client_, media_change_.hash.c_str(), &media_game_id)) {
+		session_media_game_ids_[media_change_.hash] = media_game_id;
+		if (ClassifyRaMediaRelation(true, media_game_id, game_session_.game_id) !=
+			RaMediaRelation::CurrentGame) {
+			media_change_.state = RaMediaChangeState::Rejected;
+			return;
+		}
+	}
 	if (result != RC_OK) {
 		media_change_.state = RaMediaChangeState::Failed;
 		if (media_change_.message.empty()) {
@@ -2369,7 +2329,7 @@ bool RaService::SaveReissuedToken(const RaCredentials& current)
 			}
 			const std::string staged = ComputeRaPendingUnlockMac(previous.token, record) +
 				":" + ComputeRaPendingUnlockMac(current.token, record);
-			ready = pending_unlock_store_->UpdatePendingUnlockMac(record.id, staged, nullptr);
+			ready = pending_unlock_store_->UpdatePendingUnlockMac(record, staged, nullptr);
 		}
 	}
 	credentials_->ClearSecret(&previous);

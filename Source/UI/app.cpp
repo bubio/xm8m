@@ -593,12 +593,17 @@ bool App::Init(const CliOptions& options)
 		}
 	}
 
-	// setting
+	platform = new Platform(this);
 	setting = new Setting;
-	if (setting->Init() == false) {
+	const bool paths_ready = setting->InitPaths();
+	if (!paths_ready || !platform->LockSettingsDirectory(setting->GetSettingDir())) {
+		if (paths_ready) fprintf(stderr, "XM8: %s\n", SDL_GetError());
+		delete setting;
+		setting = NULL;
 		Deinit();
 		return false;
 	}
+	setting->LoadInitialSettings();
 #ifdef __ANDROID__
 	ApplyAndroidRotationMode();
 #endif
@@ -646,9 +651,6 @@ bool App::Init(const CliOptions& options)
 	} else {
 		SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, setting->GetScaleQuality());
 	}
-
-	// platform (1)
-	platform = new Platform(this);
 
 	// window
 	width = setting->GetWindowWidth();
@@ -922,19 +924,19 @@ void App::RestoreCommandLineSettings()
 bool App::ProbeDisk(const DiskSpec& spec, int *banks, std::string *error)
 {
 	if (spec.drive < 0 || spec.drive >= MAX_DRIVE) {
-		*error = "invalid target drive";
+		if (error != NULL) *error = "invalid target drive";
 		return false;
 	}
 	if (spec.path.size() >= (_MAX_PATH * 3)) {
 		std::ostringstream message;
 		message << "drive " << spec.drive << ": path is too long: " << spec.path;
-		*error = message.str();
+		if (error != NULL) *error = message.str();
 		return false;
 	}
 	if (DiskManager::Probe(spec.path.c_str(), banks) == false) {
 		std::ostringstream message;
 		message << "drive " << spec.drive << ": cannot open D88: " << spec.path;
-		*error = message.str();
+		if (error != NULL) *error = message.str();
 		return false;
 	}
 	if (spec.bank < 0 || spec.bank >= *banks) {
@@ -942,105 +944,9 @@ bool App::ProbeDisk(const DiskSpec& spec, int *banks, std::string *error)
 		message << "drive " << spec.drive << ": bank " << spec.bank
 			<< " is out of range; image has " << *banks
 			<< " banks: " << spec.path;
-		*error = message.str();
+		if (error != NULL) *error = message.str();
 		return false;
 	}
-	return true;
-}
-
-//
-// OpenDiskFromUser()
-// validate and open one disk
-//
-bool App::OpenDiskFromUser(const DiskSpec& spec, std::string *error,
-	bool open_pair, bool reset_after_commit, const PreparedDisk *prepared)
-{
-#ifdef XM8_ENABLE_RETROACHIEVEMENTS
-	if (!ra_mode_enabled) {
-		std::vector<DiskSpec> local_specs{spec};
-		bool close_drive2 = false;
-		if (open_pair) {
-			if (spec.drive != 0) {
-				if (error != NULL) *error = "paired disk open requires Drive 1";
-				return false;
-			}
-			int banks;
-			if (!ProbeDisk(spec, &banks, error)) return false;
-			if (banks > 1) local_specs.push_back({spec.path, 1, 1});
-			else close_drive2 = true;
-		}
-		return OpenLocalDiskBatch(local_specs, error, close_drive2);
-	}
-#endif
-	DiskSpec open_spec = spec;
-#ifdef XM8_ENABLE_RETROACHIEVEMENTS
-	RaResolvedDisk ra_disk;
-	if (ResolveDiskForRaMode(spec, &open_spec, &ra_disk, error,
-		prepared != NULL ? &prepared->media : NULL) == false) {
-		return false;
-	}
-#endif
-	int banks;
-	if (ProbeDisk(open_spec, &banks, error) == false) {
-		return false;
-	}
-	if (open_pair && open_spec.drive != 0) {
-		if (error != NULL) *error = "paired disk open requires Drive 1";
-		return false;
-	}
-	DiskMountTargets targets;
-	targets.Mount(open_spec);
-	if (open_pair) {
-#ifdef XM8_ENABLE_RETROACHIEVEMENTS
-		const Xm8Ra::RaDrive2MountAction drive2 =
-			Xm8Ra::PlanRaPairDrive2(open_pair, banks);
-		if (drive2 == Xm8Ra::RaDrive2MountAction::Close)
-			targets.Eject(1);
-		else if (drive2 == Xm8Ra::RaDrive2MountAction::OpenBank1)
-			targets.Mount({open_spec.path, 1, 1});
-#else
-		targets.Mount({open_spec.path, 1, 1});
-#endif
-	}
-	const DiskMountSnapshots snapshots = targets.Capture(diskmgr);
-	auto restore = [this, &snapshots]() { return snapshots.Restore(diskmgr); };
-#ifdef XM8_ENABLE_RETROACHIEVEMENTS
-	// Media of the running title share its Library game before the launch
-	// profile below records them.
-	if (ra_disk.same_title) JoinRaActiveLibraryGame(ra_disk.library_game_id);
-#endif
-	// The medium is mounted at once. RA never delays or refuses it.
-	if (!targets.Apply(diskmgr)) {
-		if (error != NULL) {
-			*error = "failed to insert D88 media";
-			if (!restore()) *error += "; previous disks could not be restored";
-		}
-		else restore();
-		return false;
-	}
-#ifdef XM8_ENABLE_RETROACHIEVEMENTS
-	if (ra_mode_enabled && !open_pair) {
-		const Xm8Ra::RaDiskRole role = open_spec.drive == 0 ?
-			Xm8Ra::RaDiskRole::Anchor : Xm8Ra::RaDiskRole::Auxiliary;
-		std::string profile_error;
-		if (!RememberRaLaunchDriveForMountedDisk(open_spec.drive,
-			&profile_error) &&
-			Xm8Ra::MustPersistRaLaunchProfileForMount(role)) {
-			if (error != NULL) *error = profile_error;
-			if (!restore() && error != NULL)
-				*error += "; previous disk could not be restored";
-			return false;
-		}
-	}
-	if (ra_mode_enabled && open_pair &&
-		!RememberRaLaunchPairForMountedDisks(error)) {
-		if (!restore() && error != NULL)
-			*error += "; previous disks could not be restored";
-		return false;
-	}
-	// Only now does RA react, and only to Drive 1.
-	CommitRaDiskAction(ra_disk, reset_after_commit);
-#endif
 	return true;
 }
 
@@ -1050,11 +956,7 @@ bool App::OpenDiskFromUser(const DiskSpec& spec, std::string *error,
 //
 bool App::OpenDiskFromMenu(const DiskSpec& spec, std::string *error)
 {
-	if (!OpenDiskFromUser(spec, error)) {
-		return false;
-	}
-	RememberDiskOpenDir(spec.path.c_str());
-	return true;
+	return OpenDiskSpecsFromMenu({spec}, error);
 }
 
 //
@@ -1075,55 +977,29 @@ bool App::ChangeDiskBankFromMenu(int drive, int bank, std::string *error)
 		return false;
 	}
 
-#ifndef XM8_ENABLE_RETROACHIEVEMENTS
-	if (!diskmgr[drive]->SetBank(bank)) {
-		if (error != NULL) *error = "failed to change disk bank";
-		return false;
-	}
-	return true;
-#else
-	if (!ra_mode_enabled) {
-		if (!diskmgr[drive]->SetBank(bank)) {
-			if (error != NULL) *error = "failed to change disk bank";
+#ifdef XM8_ENABLE_RETROACHIEVEMENTS
+	if (ra_mode_enabled) {
+		Xm8Ra::ResolvedWorkingMedia working;
+		if (ra_media_store == NULL || ra_service == NULL) {
+			if (error != NULL) *error = "RA media change is not available";
 			return false;
 		}
-		return true;
+		if (!ra_media_store->ResolveWorkingMedia(path, bank, &working, error)) return false;
+		RaResolvedDisk media[MAX_DRIVE];
+		media[drive].ra_hash = working.ra_hash;
+		media[drive].library_game_id = working.record.game_id;
+		if (!ClassifyRaDisk(drive, &media[drive], error)) return false;
+		DiskMountTargets targets;
+		targets.Mount({path, drive, bank});
+		return MountRaDisks(targets, media, false, error);
 	}
-	if (ra_library == NULL || ra_service == NULL) {
-		if (error != NULL) *error = "RA media change is not available";
-		return false;
-	}
-
-	Xm8Ra::ResolvedWorkingMedia media;
-	if (ra_media_store == NULL ||
-		!ra_media_store->ResolveWorkingMedia(path, bank, &media, error)) {
-		return false;
-	}
-	// A bank change is the same media decision as opening another file.
-	RaResolvedDisk ra_disk;
-	ra_disk.ra_hash = media.ra_hash;
-	ra_disk.library_game_id = media.record.game_id;
-	if (!ClassifyRaDisk(drive, &ra_disk, error)) {
-		return false;
-	}
-	if (ra_disk.same_title) JoinRaActiveLibraryGame(ra_disk.library_game_id);
-
-	const int old_bank = diskmgr[drive]->GetBank();
-	if (!diskmgr[drive]->Open(path.c_str(), bank)) {
-		if (error != NULL) *error = "failed to change disk bank";
-		return false;
-	}
-	std::string profile_error;
-	if (!RememberRaLaunchDriveForMountedDisk(drive, &profile_error) &&
-		Xm8Ra::MustPersistRaLaunchProfileForMount(drive == 0 ?
-			Xm8Ra::RaDiskRole::Anchor : Xm8Ra::RaDiskRole::Auxiliary)) {
-		if (error != NULL) *error = profile_error;
-		diskmgr[drive]->Open(path.c_str(), old_bank);
-		return false;
-	}
-	CommitRaDiskAction(ra_disk, false);
-	return true;
 #endif
+	DiskMountTargets targets;
+	targets.Mount({path, drive, bank});
+	if (!targets.Validate(diskmgr, error)) return false;
+	if (diskmgr[drive]->SetBank(bank)) return true;
+	if (error != NULL) *error = "failed to change disk bank";
+	return false;
 }
 
 bool App::EjectDiskFromMenu(int drive, std::string *error)
@@ -1151,115 +1027,90 @@ bool App::EjectDiskFromMenu(int drive, std::string *error)
 bool App::OpenDiskPairFromMenu(const std::string& path, bool *drive2_open,
 	std::string *error)
 {
-	int banks = 0;
-	if (!ProbeDisk({path, 0, 0}, &banks, error)) {
+	if (!OpenDiskSpecsFromUser({{path, 0, 0}}, error, PairDrive2::NextBank, false))
 		return false;
-	}
-	if (!OpenDiskFromUser({path, 0, 0}, error, true)) {
-		return false;
-	}
-	if (drive2_open != NULL) *drive2_open = banks > 1;
-	RememberDiskOpenDir(path.c_str());
+	if (drive2_open != NULL) *drive2_open = diskmgr[1]->IsOpen();
 	return true;
 }
 
 bool App::OpenDiskSpecsFromMenu(const std::vector<DiskSpec>& specs,
 	std::string *error, bool close_drive2)
 {
-	return OpenDiskSpecsFromUser(specs, error, close_drive2, false);
+	return OpenDiskSpecsFromUser(specs, error,
+		close_drive2 ? PairDrive2::Close : PairDrive2::AsSpecified, false);
 }
 
-// Share batch routing while carrying the entry point's reset/eject intent.
+// Prepare the complete layout before touching either drive or the RA session.
 bool App::OpenDiskSpecsFromUser(const std::vector<DiskSpec>& specs,
-	std::string *error, bool close_drive2, bool reset_after_commit)
-{
-#ifdef XM8_ENABLE_RETROACHIEVEMENTS
-	if (!ra_mode_enabled) return OpenLocalDiskBatch(specs, error, close_drive2);
-#endif
-	int banks;
-	if (specs.empty() || specs.size() > MAX_DRIVE) {
-		*error = "invalid disk selection";
-		return false;
-	}
-	for (const DiskSpec& spec : specs)
-		if (!ProbeDisk(spec, &banks, error)) return false;
-	// Complete all local preparation before any drive, the VM or RA changes.
-	std::vector<PreparedDisk> prepared;
-	for (const DiskSpec& spec : specs) {
-		PreparedDisk disk;
-		disk.spec = spec;
-#ifdef XM8_ENABLE_RETROACHIEVEMENTS
-		if (ra_mode_enabled) {
-			if (ra_media_store == NULL) {
-				if (error != NULL) *error = "RA media store is not available";
-				return false;
-			}
-			if (!ra_media_store->ImportDesktopD88(spec.path, &disk.media, error) ||
-				!ProbeDisk({disk.media.working_path, spec.drive, spec.bank}, &banks, error))
-				return false;
-		}
-#endif
-		prepared.push_back(disk);
-	}
-#ifdef XM8_ENABLE_RETROACHIEVEMENTS
-	// Drive 1 cannot be replaced while RA is identifying it. Refuse the whole
-	// request before either drive changes.
-	if (GetRaSessionState() == Xm8Ra::RaSessionState::Starting) {
-		for (const DiskSpec& spec : specs) {
-			if (spec.drive == 0) {
-				if (error != NULL) *error = "RA game load is still pending";
-				return false;
-			}
-		}
-	}
-#endif
-	const DiskMountSnapshots snapshots(diskmgr);
-	auto restore = [this, &snapshots]() { return snapshots.Restore(diskmgr); };
-	// Drive 2 never involves RA, so it is mounted first. A failure can then
-	// restore both drives before Drive 1 starts or ends an RA session.
-	for (int pass = 0; pass < 2; ++pass) {
-		for (size_t index = 0; index < specs.size(); ++index) {
-			if ((specs[index].drive == 0) != (pass == 1)) continue;
-			if (!OpenDiskFromUser(specs[index], error, false,
-				reset_after_commit, &prepared[index])) {
-				restore();
-				return false;
-			}
-		}
-	}
-	if (close_drive2) diskmgr[1]->Close();
-	RememberDiskOpenDir(specs.front().path.c_str());
-	return true;
-}
-
-#ifdef XM8_ENABLE_RETROACHIEVEMENTS
-// RA mode OFF: check every disk first, then mount them together. A failed
-// mount restores the previous disks, so no half-applied layout is left.
-// D&D's caller owns its one reset after this completes.
-bool App::OpenLocalDiskBatch(const std::vector<DiskSpec>& specs,
-	std::string *error, bool close_drive2)
+	std::string *error, PairDrive2 pair, bool caller_will_reset)
 {
 	if (specs.empty() || specs.size() > MAX_DRIVE) {
 		if (error != NULL) *error = "invalid disk selection";
 		return false;
 	}
-	int banks;
-	for (const DiskSpec& spec : specs) {
-		if (!ProbeDisk(spec, &banks, error)) return false;
-	}
 	DiskMountTargets targets;
-	for (const DiskSpec& spec : specs) targets.Mount(spec);
-	if (close_drive2) targets.Eject(1);
+#ifdef XM8_ENABLE_RETROACHIEVEMENTS
+	RaResolvedDisk media[MAX_DRIVE];
+#endif
+	for (const DiskSpec& spec : specs) {
+		int banks;
+		if (!ProbeDisk(spec, &banks, error)) return false;
+		DiskSpec disk = spec;
+#ifdef XM8_ENABLE_RETROACHIEVEMENTS
+		if (ra_mode_enabled &&
+			(!ResolveDiskForRaMode(spec, &disk, &media[spec.drive], error) ||
+			 !ProbeDisk(disk, &banks, error))) return false;
+#endif
+		targets.Mount(disk);
+		if (pair == PairDrive2::NextBank) {
+			if (banks > 1) targets.Mount({disk.path, 1, 1});
+			else targets.Eject(1);
+		}
+	}
+	if (pair == PairDrive2::Close) targets.Eject(1);
+#ifdef XM8_ENABLE_RETROACHIEVEMENTS
+	if (ra_mode_enabled) {
+		if (!MountRaDisks(targets, media, caller_will_reset, error)) return false;
+	}
+	else
+#endif
+	if (!targets.ApplyOrRestore(diskmgr, error)) return false;
+	RememberDiskOpenDir(specs.front().path.c_str());
+	return true;
+}
+
+#ifdef XM8_ENABLE_RETROACHIEVEMENTS
+bool App::MountRaDisks(const DiskMountTargets& targets, const RaResolvedDisk media[],
+	bool caller_will_reset, std::string *error)
+{
+	if (!targets.Validate(diskmgr, error)) return false;
 	const DiskMountSnapshots before = targets.Capture(diskmgr);
 	if (!targets.Apply(diskmgr)) {
 		if (error != NULL) *error = "failed to insert D88 media";
-		if (!before.Restore(diskmgr) && error != NULL) {
-			*error += "; previous disks could not be restored";
-		}
-		return false;
 	}
-	RememberDiskOpenDir(specs.front().path.c_str());
-	return true;
+	else {
+		const int64_t merge_target = ra_service != NULL ?
+			ra_service->GameSessionSnapshot().library_game_id : 0;
+		std::vector<int64_t> merge_sources;
+		for (const auto* disk : {&media[0], &media[1]}) {
+			if (disk->same_title && merge_target > 0 && disk->library_game_id > 0 &&
+				disk->library_game_id != merge_target &&
+				(merge_sources.empty() || merge_sources.front() != disk->library_game_id)) {
+				merge_sources.push_back(disk->library_game_id);
+			}
+		}
+		const bool saved = RememberRaLaunchProfile(targets.Changes(0), targets.Changes(1),
+			error, merge_target, merge_sources);
+		// A Drive 2 mount can succeed even if Library bookkeeping fails.
+		if (saved || !targets.Changes(0)) {
+			if (!saved && error != NULL) error->clear();
+			CommitRaDiskAction(media[0], caller_will_reset);
+			return true;
+		}
+	}
+	if (!before.Restore(diskmgr) && error != NULL)
+		*error += "; previous disks could not be restored";
+	return false;
 }
 
 //
@@ -1267,35 +1118,17 @@ bool App::OpenLocalDiskBatch(const std::vector<DiskSpec>& specs,
 // map original D88 to RA working copy when RA mode is enabled
 //
 bool App::ResolveDiskForRaMode(const DiskSpec& spec, DiskSpec *resolved,
-	RaResolvedDisk *ra_disk, std::string *error,
-	const Xm8Ra::ImportedMedia *prepared)
+	RaResolvedDisk *ra_disk, std::string *error)
 {
-	if (resolved == NULL || ra_disk == NULL) {
-		if (error != NULL) *error = "invalid RA disk target";
-		return false;
-	}
-	*resolved = spec;
-	*ra_disk = RaResolvedDisk();
-	if (!ra_mode_enabled) {
-		return true;
-	}
 	if (ra_media_store == NULL) {
 		if (error != NULL) *error = "RA media store is not available";
 		return false;
 	}
 
 	Xm8Ra::ImportedMedia imported;
-	if (prepared != NULL) {
-		imported = *prepared;
-		// Another prepared bank may have associated media with a local game.
-		if (ra_library == NULL || !ra_library->FindMedia(imported.record.md5,
-			&imported.record, error)) return false;
-	}
-	else if (!ra_media_store->ImportDesktopD88(spec.path, &imported, error)) {
-		return false;
-	}
+	if (!ra_media_store->ImportDesktopD88(spec.path, &imported, error)) return false;
 	resolved->path = imported.working_path;
-	const int bank = spec.bank < 0 ? 0 : spec.bank;
+	const int bank = spec.bank;
 	if (bank >= static_cast<int>(imported.media_info.bank_md5s.size())) {
 		if (error != NULL) *error = "RA D88 bank hash is not available";
 		return false;
@@ -1360,22 +1193,12 @@ bool App::ClassifyRaDisk(int drive, RaResolvedDisk *ra_disk,
 	return true;
 }
 
-//
-// JoinRaActiveLibraryGame()
-// keep media of the running RA title under one Library game
-//
-void App::JoinRaActiveLibraryGame(int64_t media_library_game)
+void App::ResetVmForRa()
 {
-	if (ra_library == NULL || ra_service == NULL) return;
-	const int64_t active_game = ra_service->GameSessionSnapshot().library_game_id;
-	if (active_game <= 0 || media_library_game <= 0 || media_library_game == active_game) {
-		return;
-	}
-	std::string error;
-	if (!ra_library->MergeGameMedia(active_game,
-		media_library_game, &error)) {
-		AddRaNotice("RA: library update failed");
-	}
+	LockVM();
+	vm->reset();
+	upd1990a->resync();
+	UnlockVM();
 }
 
 //
@@ -1398,27 +1221,19 @@ void App::CommitRaDiskAction(const RaResolvedDisk& ra_disk,
 		break;
 	case Xm8Ra::RaDiskAction::BeginAnchorLaunch:
 	case Xm8Ra::RaDiskAction::RestartAnchorLaunch: {
-		// A logged-in service which cannot reach RA cannot identify the
-		// medium. Run it locally instead of waiting for a dead request.
-		if (ra_service != NULL &&
-			ra_service->LoginSnapshot().state ==
-				Xm8Ra::RaLoginState::LoggedIn &&
-			ra_connectivity_tracker.State() !=
-				Xm8Ra::RaReachabilityState::Reachable) {
-			EnterRaOfflineSession("network unavailable");
+		if (caller_will_reset) {
+			// The drop handler starts the mounted game through normal Reset().
+			if (ra_disk.action == Xm8Ra::RaDiskAction::RestartAnchorLaunch) StopRaSession();
 			break;
 		}
-		const Xm8Ra::RaSynchronousAnchorCommitPlan plan =
-			Xm8Ra::PlanSynchronousAnchorCommit(true, caller_will_reset);
-		// A new RA title starts from a cold VM, never from the previous
-		// game's live memory.
-		if (plan.reset_vm_now) {
-			LockVM();
-			vm->reset();
-			upd1990a->resync();
-			UnlockVM();
+		const bool offline = IsRaLaunchUnreachable();
+		// Ready always boots the mounted disk. A disconnected exchange
+		// during play keeps the VM running when it ends the RA session.
+		if (!offline || ra_disk.action == Xm8Ra::RaDiskAction::BeginAnchorLaunch) {
+			ResetVmForRa();
 		}
-		BeginRaSessionForMedia(ra_disk.ra_hash, ra_disk.library_game_id);
+		if (offline) EnterRaOfflineSession("network unavailable");
+		else BeginRaSessionForMedia(ra_disk.ra_hash, ra_disk.library_game_id);
 		break;
 	}
 	default:
@@ -1435,28 +1250,24 @@ void App::CommitRaDiskAction(const RaResolvedDisk& ra_disk,
 void App::CompleteRaLaunch()
 {
 	std::string error;
-	bool profile_saved = RememberRaLaunchDriveForMountedDisk(0, &error);
-	// The VM was cold reset when this launch began. Start rcheevos from the
-	// same clean state before the first evaluated frame.
+	// Start rcheevos from the cold VM state before the first evaluated frame.
 	ra_service->ResetProgress();
 	ActivateRaLoadedGame();
-	// Library bookkeeping only, so that START restores both drives. A Drive 2
-	// medium known to belong to this title shares its Library game; any
-	// other medium (a save disk) stays its own Library game and is recorded
-	// as this game's Drive 2. RA is not asked and the session does not
-	// depend on the answer.
-	if (diskmgr[1] != NULL && diskmgr[1]->IsOpen() && ra_media_store != NULL) {
-		Xm8Ra::ResolvedWorkingMedia drive2;
+
+	const auto game = ra_service->GameSessionSnapshot();
+	const bool has_companion = diskmgr[1] != NULL && diskmgr[1]->IsOpen();
+	std::vector<int64_t> merge_sources;
+	if (has_companion && ra_media_store != NULL && game.library_game_id > 0) {
+		Xm8Ra::ResolvedWorkingMedia companion;
 		if (ra_media_store->ResolveWorkingMedia(diskmgr[1]->GetPath(),
-			diskmgr[1]->GetBank(), &drive2, &error)) {
-			if (ClassifyRaMediaForCurrentGame(drive2.ra_hash) ==
-				Xm8Ra::RaMediaRelation::CurrentGame) {
-				JoinRaActiveLibraryGame(drive2.record.game_id);
-			}
-			profile_saved =
-				RememberRaLaunchDriveForMountedDisk(1, &error) && profile_saved;
+			diskmgr[1]->GetBank(), &companion, nullptr) &&
+			companion.record.game_id != game.library_game_id &&
+			ClassifyRaMediaForCurrentGame(companion.ra_hash) == Xm8Ra::RaMediaRelation::CurrentGame) {
+			merge_sources.push_back(companion.record.game_id);
 		}
 	}
+	const bool profile_saved = RememberRaLaunchProfile(true, has_companion, &error,
+		game.library_game_id, merge_sources);
 	if (!profile_saved) {
 		AddRaNotice("RA: media mounted; launch profile update failed");
 	}
@@ -1469,20 +1280,10 @@ void App::CompleteRaLaunch()
 //
 void App::ProcessRaMediaNotification()
 {
-	const Xm8Ra::RaMediaChangeSnapshot change =
-		ra_service->MediaChangeSnapshot();
-	if (change.state != Xm8Ra::RaMediaChangeState::Succeeded &&
-		change.state != Xm8Ra::RaMediaChangeState::Failed) {
-		return;
-	}
-	// rc_client drops Hardcore by itself when the server no longer knows the
-	// medium. The local record was stale: treat it as unregistered media.
-	const bool rejected = change.state == Xm8Ra::RaMediaChangeState::Failed &&
-		change.result == RC_HARDCORE_DISABLED;
+	const bool rejected = ra_service->MediaChangeSnapshot().state ==
+		Xm8Ra::RaMediaChangeState::Rejected;
 	ra_service->ClearMediaChangeResult();
-	if (rejected && Xm8Ra::IsRaSessionEvaluating(GetRaSessionState())) {
-		EnterRaOfflineSession("media is not registered for this game");
-	}
+	if (rejected) EnterRaOfflineSession("media is not registered for this game");
 }
 
 void App::SetRaMenuStatusAfterSessionStop()
@@ -1503,8 +1304,7 @@ void App::SetRaMenuStatusAfterSessionStop()
 		ra_menu_status.Set(Xm8Ra::RaMenuStatusState::LoginPending);
 	}
 	else if (login.state == Xm8Ra::RaLoginState::LoggedIn) {
-		const std::string name = login.display_name.empty() ?
-			login.username : login.display_name;
+		const std::string name = login.DisplayName();
 		ra_menu_status.Set(Xm8Ra::RaMenuStatusState::LoggedIn, name);
 	}
 	else if (login.state == Xm8Ra::RaLoginState::Failed) {
@@ -1678,109 +1478,51 @@ bool App::RememberRaSourceDirForMountedDisk(int drive)
 	return true;
 }
 
-//
-// RememberRaLaunchDriveForMountedDisk()
-// persist an explicitly mounted disk/bank in the owning game's launch profile
-//
-bool App::RememberRaLaunchDriveForMountedDisk(int drive, std::string *error)
+bool App::RememberRaLaunchProfile(bool update_drive1, bool update_drive2,
+	std::string *error, int64_t merge_target, const std::vector<int64_t>& merge_sources)
 {
-	if (drive < 0 || drive >= MAX_DRIVE || ra_library == NULL ||
-		diskmgr[drive] == NULL || !diskmgr[drive]->IsOpen()) {
-		return true;
-	}
+	if (ra_library == NULL || diskmgr[0] == NULL || !diskmgr[0]->IsOpen()) return true;
 
-	Xm8Ra::ResolvedWorkingMedia media;
+	Xm8Ra::ResolvedWorkingMedia anchor;
 	if (ra_media_store == NULL || !ra_media_store->ResolveWorkingMedia(
-		diskmgr[drive]->GetPath(), diskmgr[drive]->GetBank(), &media, error)) {
-		return false;
-	}
-	const Xm8Ra::MediaRecord& record = media.record;
+		diskmgr[0]->GetPath(), diskmgr[0]->GetBank(), &anchor, error)) return false;
 
-	// Drive 2 is recorded in the launch profile of the game in Drive 1,
-	// whichever Library game owns the medium: a save disk kept in its own
-	// file is restored by START together with the game.
-	int64_t profile_game = record.game_id;
-	if (drive == 1) {
-		if (diskmgr[0] == NULL || !diskmgr[0]->IsOpen()) {
-			return true;
-		}
-		Xm8Ra::ResolvedWorkingMedia anchor_media;
-		if (!ra_media_store->ResolveWorkingMedia(diskmgr[0]->GetPath(),
-			diskmgr[0]->GetBank(), &anchor_media, error)) {
-			return false;
-		}
-		profile_game = anchor_media.record.game_id;
-	}
+	int64_t profile_game = anchor.record.game_id;
+	if (std::find(merge_sources.begin(), merge_sources.end(), profile_game) != merge_sources.end())
+		profile_game = merge_target;
 
 	Xm8Ra::LaunchProfile profile;
-	if (!ra_library->LoadLaunchProfile(profile_game, &profile, error)) {
-		return false;
-	}
-	if (drive == 1 && !(profile.drives[0].assigned &&
-		profile.drives[0].is_ra_anchor)) {
-		// The Drive 1 game has no launch profile yet; Drive 2 alone cannot
-		// start one.
+	profile.game_id = profile_game;
+	if ((!update_drive1 || !update_drive2) &&
+		!ra_library->LoadLaunchProfile(profile_game, &profile, error)) return false;
+	if (!update_drive1 && (!profile.drives[0].assigned || !profile.drives[0].is_ra_anchor))
 		return true;
-	}
-	Xm8Ra::LaunchDrive& slot = profile.drives[drive];
-	const int bank = media.bank_index;
-	const bool is_anchor = drive == 0;
-	if (slot.assigned && slot.media_md5 == media.record.md5 &&
-		slot.bank_index == bank && slot.is_ra_anchor == is_anchor) {
-		return true;
-	}
 
-	if (is_anchor) {
+	bool changed = update_drive1 && update_drive2;
+	if (update_drive1) {
+		auto& slot = profile.drives[0];
+		changed |= !slot.assigned || slot.media_md5 != anchor.record.md5 ||
+			slot.bank_index != anchor.bank_index || !slot.is_ra_anchor;
+		slot = {true, anchor.record.md5, anchor.bank_index, true};
 		profile.drives[1].is_ra_anchor = false;
 	}
-	slot.assigned = true;
-	slot.media_md5 = media.record.md5;
-	slot.bank_index = bank;
-	slot.is_ra_anchor = is_anchor;
-	return ra_library->SaveLaunchProfile(profile, error);
-}
-
-//
-// RememberRaLaunchPairForMountedDisks()
-// persist Drive 1 and Drive 2 with one atomic launch-profile replacement
-//
-bool App::RememberRaLaunchPairForMountedDisks(std::string *error)
-{
-	if (ra_library == NULL || diskmgr[0] == NULL ||
-		!diskmgr[0]->IsOpen()) {
-		return true;
-	}
-
-	Xm8Ra::ResolvedWorkingMedia anchor_media;
-	if (ra_media_store == NULL || !ra_media_store->ResolveWorkingMedia(
-		diskmgr[0]->GetPath(), diskmgr[0]->GetBank(), &anchor_media, error)) {
-		return false;
-	}
-	const Xm8Ra::MediaRecord& anchor_record = anchor_media.record;
-
-	Xm8Ra::LaunchProfile profile;
-	if (!ra_library->LoadLaunchProfile(anchor_record.game_id, &profile, error)) {
-		return false;
-	}
-	profile.drives[0].assigned = true;
-	profile.drives[0].media_md5 = anchor_media.record.md5;
-	profile.drives[0].bank_index = anchor_media.bank_index;
-	profile.drives[0].is_ra_anchor = true;
-	profile.drives[1] = Xm8Ra::LaunchDrive();
-
-	if (diskmgr[1] != NULL && diskmgr[1]->IsOpen()) {
-		Xm8Ra::ResolvedWorkingMedia drive2_media;
-		if (!ra_media_store->ResolveWorkingMedia(diskmgr[1]->GetPath(),
-			diskmgr[1]->GetBank(), &drive2_media, error)) {
-			return false;
+	if (update_drive2) {
+		auto& slot = profile.drives[1];
+		if (diskmgr[1] != NULL && diskmgr[1]->IsOpen()) {
+			Xm8Ra::ResolvedWorkingMedia companion;
+			if (!ra_media_store->ResolveWorkingMedia(diskmgr[1]->GetPath(),
+				diskmgr[1]->GetBank(), &companion, error)) return false;
+			changed |= !slot.assigned || slot.media_md5 != companion.record.md5 ||
+				slot.bank_index != companion.bank_index || slot.is_ra_anchor;
+			slot = {true, companion.record.md5, companion.bank_index, false};
 		}
-		profile.drives[1].assigned = true;
-		profile.drives[1].media_md5 = drive2_media.record.md5;
-		profile.drives[1].bank_index = drive2_media.bank_index;
-		profile.drives[1].is_ra_anchor = false;
+		else {
+			changed |= slot.assigned;
+			slot = {};
+		}
 	}
-
-	return ra_library->SaveLaunchProfile(profile, error);
+	return (!changed && merge_sources.empty()) ||
+		ra_library->SaveLaunchProfileWithMediaMerges(profile, merge_target, merge_sources, error);
 }
 
 //
@@ -2038,22 +1780,13 @@ void App::ActivateRaLoadedGame()
 	int64_t library_game_id = game.library_game_id;
 	if (library_game_id > 0 && ra_library != NULL) {
 		std::string error;
-		std::vector<Xm8Ra::RaLibraryGameListItem> registered_games;
-		bool updated = ra_library->ListGames(&registered_games, &error);
-		if (updated) {
-			for (const auto& registered : registered_games) {
-				if (registered.ra_game_id != game.game_id ||
-					registered.game_id == library_game_id) continue;
-				// Separate D88 imports may resolve to the same RA title.
-				// Reuse its Library identity before the unique RA-ID update.
-				updated = ra_library->MergeGameMedia(registered.game_id,
-					library_game_id, &error);
-				if (updated) {
-					library_game_id = registered.game_id;
-					ra_service->SetSessionLibraryGame(library_game_id);
-					updated = RememberRaLaunchPairForMountedDisks(&error);
-				}
-				break;
+		int64_t registered_game = 0;
+		bool updated = ra_library->FindGameByRaId(game.game_id, &registered_game, &error);
+		if (updated && registered_game > 0 && registered_game != library_game_id) {
+			updated = RememberRaLaunchProfile(true, true, &error, registered_game, {library_game_id});
+			if (updated) {
+				library_game_id = registered_game;
+				ra_service->SetSessionLibraryGame(library_game_id);
 			}
 		}
 		if (!updated || !ra_library->MarkGameIdentified(
@@ -2068,6 +1801,13 @@ void App::ActivateRaLoadedGame()
 	AddRaNotice(mode + (game.title.empty() ? "identified" : game.title));
 	RefreshRaAchievementsOverlay();
 	menu->UpdateRaStatus();
+}
+
+bool App::IsRaLaunchUnreachable() const
+{
+	return ra_service != NULL &&
+		ra_service->LoginSnapshot().state == Xm8Ra::RaLoginState::LoggedIn &&
+		ra_connectivity_tracker.State() == Xm8Ra::RaReachabilityState::Unreachable;
 }
 
 void App::BeginRaSessionForMountedDrive1()
@@ -2094,9 +1834,7 @@ void App::BeginRaSessionForMountedDrive1()
 	int64_t game_id = 0;
 	if (ra_library != NULL) game_id = media.record.game_id;
 	// A logged-in service which cannot reach RA cannot identify the medium.
-	if (ra_service->LoginSnapshot().state == Xm8Ra::RaLoginState::LoggedIn &&
-		ra_connectivity_tracker.State() ==
-			Xm8Ra::RaReachabilityState::Unreachable) {
+	if (IsRaLaunchUnreachable()) {
 		EnterRaOfflineSession("network unavailable");
 		return;
 	}
@@ -2141,15 +1879,65 @@ void App::ProcessRaEmulationFrame()
 	ra_service->DoFrame();
 }
 
+void App::ProcessRaPendingLaunch()
+{
+	if (GetRaSessionState() != Xm8Ra::RaSessionState::Starting) return;
+	const Xm8Ra::RaLoginSnapshot login = ra_service->LoginSnapshot();
+	const Xm8Ra::RaGameSessionSnapshot game =
+		ra_service->GameSessionSnapshot();
+
+	if (game.state == Xm8Ra::RaGameSessionState::Loaded) {
+		CompleteRaLaunch();
+	}
+	else if (Xm8Ra::IsRaLaunchDeadlineExpired(ra_launch_started_ticks,
+		SDL_GetTicks())) {
+		// Login, the retained-unlock sync and identification share one
+		// deadline. After it the game runs without an RA session.
+		EnterRaOfflineSession("RA server did not respond");
+	}
+	else if (login.state == Xm8Ra::RaLoginState::LoggedOut &&
+		!ra_saved_login_started) {
+		std::string error;
+		ra_saved_login_started =
+			ra_service->BeginLoginWithSavedToken(&error);
+		if (!ra_saved_login_started) {
+			EnterRaOfflineSession("login required");
+		}
+	}
+	else if (login.state == Xm8Ra::RaLoginState::LoggedIn &&
+		game.state == Xm8Ra::RaGameSessionState::NoGame) {
+		const Xm8Ra::RaUnlockSyncSnapshot unlock_sync =
+			ra_service->UnlockSyncSnapshot();
+		if (unlock_sync.state == Xm8Ra::RaUnlockSyncState::Failed) {
+			EnterRaOfflineSession(unlock_sync.message.empty() ?
+				"pending unlock sync failed" : unlock_sync.message);
+		}
+		else if (unlock_sync.state == Xm8Ra::RaUnlockSyncState::Succeeded) {
+			std::string error;
+			if (ra_service->BeginLoadGameByHash(game.hash, &error)) {
+				menu->UpdateRaStatus();
+			}
+			else {
+				EnterRaOfflineSession("game load failed");
+			}
+		}
+	}
+	else if (login.state == Xm8Ra::RaLoginState::Failed ||
+		game.state == Xm8Ra::RaGameSessionState::DisabledForSession) {
+		if (game.state == Xm8Ra::RaGameSessionState::DisabledForSession) {
+			ra_menu_status.Set(Xm8Ra::RaMenuStatusState::UnknownGame);
+		}
+		const std::string failure =
+			login.state == Xm8Ra::RaLoginState::Failed ?
+			"login failed" : RaGameLoadFailureNotice(game).substr(4);
+		EnterRaOfflineSession(failure);
+	}
+}
+
 //
 // ProcessRaService()
 // progress RA HTTP, login, game load, events, and optional idle processing
 //
-void App::FailRaPendingLaunch(const std::string& message)
-{
-	EnterRaOfflineSession(message);
-}
-
 void App::ProcessRaService(bool emulation_idle)
 {
 	#ifdef __ANDROID__
@@ -2170,10 +1958,9 @@ void App::ProcessRaService(bool emulation_idle)
 		ra_service->LeaderboardEntriesSnapshot();
 	ra_service->DrainHttp();
 	RetryRaSavedLoginForLaunch();
-	std::string integrity_failure;
-	if (ra_service->TakeIntegrityFailure(&integrity_failure)) {
-		EnterRaOfflineSession(integrity_failure.empty() ?
-			"unlock queue failure" : integrity_failure);
+	std::string session_failure;
+	if (ra_service->TakeSessionFailure(&session_failure)) {
+		EnterRaOfflineSession(session_failure);
 		return;
 	}
 	ProcessRaMediaNotification();
@@ -2192,8 +1979,7 @@ void App::ProcessRaService(bool emulation_idle)
 		login_after_drain.state != Xm8Ra::RaLoginState::LoginPending) {
 		ra_saved_login_started = false;
 		if (login_after_drain.state == Xm8Ra::RaLoginState::LoggedIn) {
-			const std::string name = login_after_drain.display_name.empty() ?
-				login_after_drain.username : login_after_drain.display_name;
+			const std::string name = login_after_drain.DisplayName();
 			ReplaceRaNotice(name.empty() ? "RA: logged in" :
 				"RA: logged in " + name);
 		}
@@ -2214,8 +2000,7 @@ void App::ProcessRaService(bool emulation_idle)
 					game_after_drain.hash.substr(0, 8) + " in");
 			}
 			else {
-				const std::string name = login_after_drain.display_name.empty() ?
-					login_after_drain.username : login_after_drain.display_name;
+				const std::string name = login_after_drain.DisplayName();
 				ra_menu_status.Set(Xm8Ra::RaMenuStatusState::LoggedIn, name);
 			}
 		}
@@ -2235,8 +2020,7 @@ void App::ProcessRaService(bool emulation_idle)
 				#endif
 				CloseRaOverlayToMenu();
 			}
-			const std::string name = login.display_name.empty() ?
-				login.username : login.display_name;
+			const std::string name = login.DisplayName();
 			ReplaceRaNotice(name.empty() ? "RA: logged in" :
 				"RA: logged in " + name);
 			// A first-time login can complete after enabling RA fell back to an
@@ -2248,10 +2032,7 @@ void App::ProcessRaService(bool emulation_idle)
 				diskmgr[0] != NULL && diskmgr[0]->IsOpen()) {
 				if (Xm8Ra::MustResetWhenEnablingRa(ra_play_mode)) {
 					NormalSpeed();
-					LockVM();
-					vm->reset();
-					upd1990a->resync();
-					UnlockVM();
+					ResetVmForRa();
 				}
 				BeginRaSessionForMountedDrive1();
 			}
@@ -2276,58 +2057,7 @@ void App::ProcessRaService(bool emulation_idle)
 		}
 	}
 
-	if (GetRaSessionState() == Xm8Ra::RaSessionState::Starting) {
-		const Xm8Ra::RaLoginSnapshot login = ra_service->LoginSnapshot();
-		const Xm8Ra::RaGameSessionSnapshot game =
-			ra_service->GameSessionSnapshot();
-
-		if (game.state == Xm8Ra::RaGameSessionState::Loaded) {
-			CompleteRaLaunch();
-		}
-		else if (Xm8Ra::IsRaLaunchDeadlineExpired(ra_launch_started_ticks,
-			SDL_GetTicks())) {
-			// Login, the retained-unlock sync and identification share one
-			// deadline. After it the game runs without an RA session.
-			FailRaPendingLaunch("RA server did not respond");
-		}
-		else if (login.state == Xm8Ra::RaLoginState::LoggedOut &&
-			!ra_saved_login_started) {
-			std::string error;
-			ra_saved_login_started =
-				ra_service->BeginLoginWithSavedToken(&error);
-			if (!ra_saved_login_started) {
-				FailRaPendingLaunch("login required");
-			}
-		}
-		else if (login.state == Xm8Ra::RaLoginState::LoggedIn &&
-			game.state == Xm8Ra::RaGameSessionState::NoGame) {
-			const Xm8Ra::RaUnlockSyncSnapshot unlock_sync =
-				ra_service->UnlockSyncSnapshot();
-			if (unlock_sync.state == Xm8Ra::RaUnlockSyncState::Failed) {
-				FailRaPendingLaunch(unlock_sync.message.empty() ?
-					"pending unlock sync failed" : unlock_sync.message);
-			}
-			else if (unlock_sync.state == Xm8Ra::RaUnlockSyncState::Succeeded) {
-				std::string error;
-				if (ra_service->BeginLoadGameByHash(game.hash, &error)) {
-					menu->UpdateRaStatus();
-				}
-				else {
-					FailRaPendingLaunch("game load failed");
-				}
-			}
-		}
-		else if (login.state == Xm8Ra::RaLoginState::Failed ||
-			game.state == Xm8Ra::RaGameSessionState::DisabledForSession) {
-			if (game.state == Xm8Ra::RaGameSessionState::DisabledForSession) {
-				ra_menu_status.Set(Xm8Ra::RaMenuStatusState::UnknownGame);
-			}
-			const std::string failure =
-				login.state == Xm8Ra::RaLoginState::Failed ?
-				"login failed" : RaGameLoadFailureNotice(game).substr(4);
-			FailRaPendingLaunch(failure);
-		}
-	}
+	ProcessRaPendingLaunch();
 
 	if (!Xm8Ra::IsRaSessionOffline(GetRaSessionState()) &&
 		(emulation_idle ||
@@ -3265,13 +2995,8 @@ bool App::HandleRaOverlayMouse(SDL_Event *e)
 		const int pressed_target = ra_overlay_mouse_detail_target;
 		ra_overlay_mouse_detail_target = 0;
 		if (pressed_target == 2 &&
-			PointInRect(x, y, RaGameDetailStartButtonRect()) &&
-			(ra_overlay->CanLaunchSelectedLibraryGame() ||
-				ra_overlay->CanResolveSelectedLibraryConflict())) {
-			return HandleRaOverlayAction(
-				ra_overlay->CanLaunchSelectedLibraryGame() ?
-				Xm8Ra::RaOverlayAction::OpenLibraryGame :
-				Xm8Ra::RaOverlayAction::ResolveLibraryConflict);
+			PointInRect(x, y, RaGameDetailStartButtonRect())) {
+			ActivateRaLibraryMenuDetail();
 		}
 		return true;
 	}
@@ -3424,13 +3149,8 @@ bool App::HandleRaOverlayFinger(SDL_Event *e)
 		ra_overlay_finger_scrolled = false;
 		if (ra_overlay->Screen() == Xm8Ra::RaOverlayScreen::GameDetail) {
 			if (activate && pressed_target == 2 && PointInRect(x, y,
-				RaGameDetailStartButtonRect()) &&
-				(ra_overlay->CanLaunchSelectedLibraryGame() ||
-					ra_overlay->CanResolveSelectedLibraryConflict())) {
-				return HandleRaOverlayAction(
-					ra_overlay->CanLaunchSelectedLibraryGame() ?
-					Xm8Ra::RaOverlayAction::OpenLibraryGame :
-					Xm8Ra::RaOverlayAction::ResolveLibraryConflict);
+				RaGameDetailStartButtonRect())) {
+				ActivateRaLibraryMenuDetail();
 			}
 			return true;
 		}
@@ -4432,41 +4152,22 @@ bool App::OpenStartupDisks(const std::vector<DiskSpec>& disks,
 
 //
 // OpenDroppedDisk()
-// preserve the legacy bank 0/1 D&D behavior
+// boot an external D88 or M3U with the legacy bank 0/1 assignment
 //
-bool App::OpenDroppedDisk(const char *path, std::string *error)
+bool App::OpenDroppedDisk(const char *path, std::string *error, bool leave_menu)
 {
-	std::vector<DiskSpec> playlist_specs;
-	if (IsM3UPath(path) && !LoadPlaylistDiskSpecs(path, 0, MAX_DRIVE,
-		&playlist_specs, error)) return false;
-	if (!playlist_specs.empty()) {
-		return OpenDiskSpecsFromUser(playlist_specs, error,
-			playlist_specs.size() == 1, true);
+	std::vector<DiskSpec> specs;
+	PairDrive2 pair = PairDrive2::NextBank;
+	if (IsM3UPath(path)) {
+		if (!LoadPlaylistDiskSpecs(path, 0, MAX_DRIVE, &specs, error)) return false;
+		pair = specs.size() == 1 ? PairDrive2::Close : PairDrive2::AsSpecified;
 	}
-	const DiskSpec first = {path, 0, 0};
-	int banks;
-	if (!ProbeDisk(first, &banks, error)) return false;
-	const DiskMountSnapshots snapshots(diskmgr);
-	auto restore = [this, &snapshots]() { return snapshots.Restore(diskmgr); };
-
-	// A raw D88 drop is one paired operation in RA mode, including the
-	// single-bank case where Drive 2 must be closed after approval.
-#ifdef XM8_ENABLE_RETROACHIEVEMENTS
-	const bool open_raw_pair = Xm8Ra::ShouldOpenDroppedD88AsPair(false);
-#else
-	const bool open_raw_pair = banks > 1;
-#endif
-	// Raw drops also carry reset intent so an asynchronous pair completes
-	// before resetting the VM.
-	if (OpenDiskFromUser(first, error, open_raw_pair, true) == false) {
-		restore();
-		return false;
+	else {
+		specs.push_back({path, 0, 0});
 	}
-#ifndef XM8_ENABLE_RETROACHIEVEMENTS
-	if (banks <= 1) {
-		diskmgr[1]->Close();
-	}
-#endif
+	if (!OpenDiskSpecsFromUser(specs, error, pair, true)) return false;
+	if (leave_menu) LeaveMenu();
+	Reset();
 	return true;
 }
 
@@ -4604,12 +4305,6 @@ void App::Deinit()
 		window = NULL;
 	}
 
-	// platform (1)
-	if (platform != NULL) {
-		delete platform;
-		platform = NULL;
-	}
-
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
 	if (ra_media_store != NULL) {
 		delete ra_media_store;
@@ -4633,6 +4328,10 @@ void App::Deinit()
 		delete setting;
 		setting = NULL;
 	}
+
+	// Release the settings directory lock after the last save.
+	delete platform;
+	platform = NULL;
 
 	// semaphore
 	if (vm_sem != NULL) {
@@ -5024,31 +4723,15 @@ void App::Run()
 			buffer = (Uint8*)evmgr->create_sound32(&extra);
 			buffer_evmgr = evmgr->sound_buffer_ptr();
 			buffer_samples = audio->GetFreeSamples();
-			if (app_fullspeed == true) {
-				// full speed
-				if (buffer_samples >= buffer_evmgr) {
-					buffer_pct = audio->Write(buffer, buffer_evmgr);
-					evmgr->set_sample_multi(0x1000);
-				}
-				evmgr->create_sound32_after(buffer_evmgr);
+			if (buffer_samples >= buffer_evmgr) {
+				buffer_pct = audio->Write(buffer, buffer_evmgr);
+				evmgr->set_sample_multi(app_fullspeed ? 0x1000 : multi_table[buffer_pct >> 4]);
 			}
 			else {
-				// normal speed
-				if (buffer_samples < buffer_evmgr) {
-					diff = SDL_GetTicks();
-					while (buffer_samples < buffer_evmgr) {
-						// buffer underrun
-						UnlockVM();
-						SDL_Delay(1);
-						LockVM();
-						buffer_samples = audio->GetFreeSamples();
-					}
-					total += (Uint32)(SDL_GetTicks() - diff) << MS_SHIFT;
-				}
-				buffer_pct = audio->Write(buffer, buffer_evmgr);
-				evmgr->set_sample_multi(multi_table[buffer_pct >> 4]);
-				evmgr->create_sound32_after(buffer_evmgr);
+				// Keep frame timing and event processing independent of a stalled audio device.
+				evmgr->set_sample_multi(0x1000);
 			}
+			evmgr->create_sound32_after(buffer_evmgr);
 			UnlockVM();
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
 			ProcessRaService(false);
@@ -5241,7 +4924,7 @@ void App::Draw()
 
 	// calculate frame rate
 	urate = 0;
-	if (draw_tick_point == 0) {
+	if (draw_tick_point == 0 && draw_tick_count > 1) {
 		point = SDL_arraysize(draw_tick) - draw_tick_count;
 		rate = (double)(10000.0 * (draw_tick_count - 1));
 		if ((draw_tick[SDL_arraysize(draw_tick) - 1] - draw_tick[point]) != 0) {
@@ -5365,7 +5048,7 @@ bool App::ProcessIntent(std::string *error)
 		return false;
 	}
 
-	const bool result = OpenDroppedDisk(intent, error);
+	const bool result = OpenDroppedDisk(intent, error, false);
 	if (result) RememberDiskOpenDir(intent);
 	return result;
 }
@@ -5979,42 +5662,12 @@ void App::OnDropFile(SDL_Event *e)
 	bool result = DecodeDropPath(e->drop.file, state_path,
 		sizeof(state_path), &error);
 	if (result == true) {
-		result = OpenDroppedDisk(state_path, &error);
+		result = OpenDroppedDisk(state_path, &error, true);
 	}
 	SDL_free(e->drop.file);
 
-	if (result == true) {
-		// leave menu
-		LeaveMenu();
-
-		FinishDroppedDiskOpen();
-	} else {
-		platform->MsgBox(window, error.c_str());
-	}
+	if (!result) platform->MsgBox(window, error.c_str());
 }
-
-// Complete the successful D&D media operation after the UI leaves its menu.
-void App::FinishDroppedDiskOpen()
-{
-	// All completed D&D mounts use normal reset/re-anchor behavior. Only
-	// a launch already started by this same request keeps its pending
-	// identification while resetting the VM.
-#ifdef XM8_ENABLE_RETROACHIEVEMENTS
-	const Xm8Ra::RaDroppedResetAction reset_action =
-		Xm8Ra::PlanDroppedReset(Xm8Ra::IsRaSessionOffline(GetRaSessionState()),
-			GetRaSessionState() == Xm8Ra::RaSessionState::Starting);
-	if (reset_action ==
-		Xm8Ra::RaDroppedResetAction::ResetVmPreservingPendingLaunch) {
-		LockVM();
-		vm->reset();
-		upd1990a->resync();
-		UnlockVM();
-	}
-	else
-#endif
-		Reset();
-}
-
 
 //
 // OnKeyVM()
@@ -6666,9 +6319,7 @@ bool App::GetStateTime(int slot, cur_time_t *cur_time)
 		std::string path;
 		std::string error;
 		const Xm8Ra::RaStateMode mode =
-			Xm8Ra::IsRaSessionOffline(GetRaSessionState()) ?
-			Xm8Ra::RaStateMode::Offline : (IsRaHardcoreActive() ?
-			Xm8Ra::RaStateMode::HardcoreDebug : Xm8Ra::RaStateMode::Casual);
+			GetRaStateMode(IsRaHardcoreActive());
 		return GetRaStateContext(slot, mode, &expected, &path, &error) &&
 			platform->GetFileDateTime(path.c_str(), cur_time);
 	}
@@ -6684,14 +6335,20 @@ bool App::GetStateTime(int slot, cur_time_t *cur_time)
 }
 
 bool App::LoadStateBody(FILEIO *fileio, int previous_audio_frequency,
-	bool preserve_ra_session)
+	bool preserve_ra_session, bool protect_disk_saves)
 {
 	if (!setting->LoadSetting(fileio)) {
 		return false;
 	}
 	ChangeSystemInternal(true, preserve_ra_session);
-	diskmgr[0]->Load(fileio);
-	diskmgr[1]->Load(fileio);
+	const bool drive1_loaded = diskmgr[0]->Load(fileio);
+	const bool drive2_loaded = diskmgr[1]->Load(fileio);
+	if (preserve_ra_session && (!drive1_loaded || !drive2_loaded)) {
+		return false;
+	}
+	if (protect_disk_saves) {
+		for (auto* drive : diskmgr) drive->SetStateLoadProtection(true);
+	}
 	tapemgr->Load(fileio);
 	if (!vm->load_state(fileio) || fileio->HasError()) {
 		return false;
@@ -6733,6 +6390,13 @@ void App::Quit()
 }
 
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
+
+Xm8Ra::RaStateMode App::GetRaStateMode(bool hardcore_debug) const
+{
+	if (hardcore_debug) return Xm8Ra::RaStateMode::HardcoreDebug;
+	return Xm8Ra::IsRaSessionOffline(GetRaSessionState()) ?
+		Xm8Ra::RaStateMode::Offline : Xm8Ra::RaStateMode::Casual;
+}
 
 bool App::GetRaStateContext(int slot, Xm8Ra::RaStateMode requested_mode,
 	Xm8Ra::RaStateExpectation *expected, std::string *path,
@@ -6797,9 +6461,7 @@ bool App::SaveRaState(int slot)
 	std::string path;
 	std::string error;
 	const Xm8Ra::RaStateMode mode =
-		Xm8Ra::IsRaSessionOffline(GetRaSessionState()) ?
-		Xm8Ra::RaStateMode::Offline : (IsRaHardcoreActive() ?
-		Xm8Ra::RaStateMode::HardcoreDebug : Xm8Ra::RaStateMode::Casual);
+		GetRaStateMode(IsRaHardcoreActive());
 	LockVM();
 	if (!GetRaStateContext(slot, mode, &expected, &path, &error)) {
 		UnlockVM();
@@ -6861,10 +6523,7 @@ bool App::LoadRaState(int slot, bool hardcore_debug)
 		AddRaNotice("RA: Hardcore debug states can only be loaded in Casual");
 		return false;
 	}
-	const Xm8Ra::RaStateMode mode = hardcore_debug ?
-		Xm8Ra::RaStateMode::HardcoreDebug :
-		(Xm8Ra::IsRaSessionOffline(GetRaSessionState()) ?
-			Xm8Ra::RaStateMode::Offline : Xm8Ra::RaStateMode::Casual);
+	const Xm8Ra::RaStateMode mode = GetRaStateMode(hardcore_debug);
 	LockVM();
 	if (!GetRaStateContext(slot, mode, &expected, &path, &error)) {
 		UnlockVM();
@@ -6924,7 +6583,7 @@ bool App::LoadRaState(int slot, bool hardcore_debug)
 	const int previous_frequency = setting->GetAudioFreq();
 	FILEIO target;
 	bool loaded = target.Fopen(const_cast<char *>(target_body.c_str()),
-		FILEIO_READ_BINARY) && LoadStateBody(&target, previous_frequency, true);
+		FILEIO_READ_BINARY) && LoadStateBody(&target, previous_frequency, true, true);
 	target.Fclose();
 	loaded = loaded && !target.HasError();
 	if (!loaded) {
@@ -6969,6 +6628,7 @@ bool App::LoadRaState(int slot, bool hardcore_debug)
 		}
 		return false;
 	}
+	for (auto* drive : diskmgr) drive->SetStateLoadProtection(false);
 	std::remove(target_body.c_str());
 	std::remove(rollback_body.c_str());
 	RefreshRaAchievementsOverlay();
@@ -7017,10 +6677,7 @@ bool App::CheckRaStateAvailability(bool save, bool hardcore_debug)
 	Xm8Ra::RaStateExpectation expected;
 	std::string path;
 	std::string error;
-	const Xm8Ra::RaStateMode mode = hardcore_debug ?
-		Xm8Ra::RaStateMode::HardcoreDebug :
-		(Xm8Ra::IsRaSessionOffline(GetRaSessionState()) ?
-			Xm8Ra::RaStateMode::Offline : Xm8Ra::RaStateMode::Casual);
+	const Xm8Ra::RaStateMode mode = GetRaStateMode(hardcore_debug);
 	if (!GetRaStateContext(0, mode, &expected, &path, &error)) {
 		AddRaNotice("RA: state unavailable - " + error);
 		return false;
@@ -7085,10 +6742,7 @@ bool App::ToggleRaMode()
 	if (enable && Xm8Ra::MustResetWhenEnablingRa(ra_play_mode)) {
 		NormalSpeed();
 	}
-	LockVM();
-	vm->reset();
-	upd1990a->resync();
-	UnlockVM();
+	ResetVmForRa();
 	if (app_menu) menu->RequestDriveMenuRefresh();
 	if (enable) {
 		BeginRaSavedTokenLogin(false);
@@ -7121,10 +6775,7 @@ bool App::ToggleRaPlayMode()
 		else {
 			StopRaSession();
 			NormalSpeed();
-			LockVM();
-			vm->reset();
-			upd1990a->resync();
-			UnlockVM();
+			ResetVmForRa();
 			BeginRaSessionForMountedDrive1();
 		}
 	}
@@ -7774,13 +7425,8 @@ bool App::OpenRaLibraryMenuDetail()
 bool App::ActivateRaLibraryMenuDetail()
 {
 	if (ra_overlay == NULL) return false;
-	if (ra_overlay->CanLaunchSelectedLibraryGame()) {
-		return HandleRaOverlayAction(Xm8Ra::RaOverlayAction::OpenLibraryGame);
-	}
-	if (ra_overlay->CanResolveSelectedLibraryConflict()) {
-		return HandleRaOverlayAction(Xm8Ra::RaOverlayAction::ResolveLibraryConflict);
-	}
-	return false;
+	const auto action = ra_overlay->SelectedLibraryAction();
+	return action != Xm8Ra::RaOverlayAction::None && HandleRaOverlayAction(action);
 }
 
 //
@@ -7839,15 +7485,6 @@ bool App::LaunchRaLibraryGame(int64_t game_id, std::string *error)
 		}
 		return false;
 	}
-	const bool service_logged_in = ra_service != NULL &&
-		ra_service->LoginSnapshot().state == Xm8Ra::RaLoginState::LoggedIn;
-	const bool reachable = ra_connectivity_tracker.State() ==
-		Xm8Ra::RaReachabilityState::Reachable;
-	const bool force_offline_launch = Xm8Ra::ShouldForceLibraryOfflineForRa(
-		ra_mode_enabled, ra_service != NULL, service_logged_in, reachable);
-	const DiskMountSnapshots snapshots(diskmgr);
-	auto restore = [this, &snapshots]() { return snapshots.Restore(diskmgr); };
-
 	DiskMountTargets targets;
 	for (int drive = 0; drive < MAX_DRIVE; ++drive) {
 		const Xm8Ra::ResolvedLaunchDisk& disk = profile.drives[drive];
@@ -7855,9 +7492,7 @@ bool App::LaunchRaLibraryGame(int64_t game_id, std::string *error)
 		else targets.Eject(drive);
 	}
 	LockVM();
-	if (!targets.Apply(diskmgr)) {
-		if (error != NULL && error->empty()) *error = "failed to open RA working copy";
-		restore();
+	if (!targets.ApplyOrRestore(diskmgr, error)) {
 		UnlockVM();
 		return false;
 	}
@@ -7867,7 +7502,7 @@ bool App::LaunchRaLibraryGame(int64_t game_id, std::string *error)
 	UnlockVM();
 
 	ra_leaderboard_scoreboards.clear();
-	if (force_offline_launch) {
+	if (ra_mode_enabled && IsRaLaunchUnreachable()) {
 		EnterRaOfflineSession("network unavailable");
 	}
 	else {

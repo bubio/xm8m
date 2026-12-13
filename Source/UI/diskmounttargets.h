@@ -36,19 +36,44 @@ public:
 		return DiskMountSnapshots(drives, Changes(0) ? 0 : 1, Changes(1) ? 1 : 0);
 	}
 
-	bool Apply(DiskManager* const drives[]) const
+	bool Validate(DiskManager* const drives[], std::string *error) const
 	{
+		Drive layout[2] = {drives_[0], drives_[1]};
 		for (int drive = 0; drive < 2; ++drive) {
-			const Drive& target = drives_[drive];
-			switch (target.action) {
-			case Action::Keep: break;
-			case Action::Eject: drives[drive]->Close(); break;
-			case Action::Mount:
-				if (!drives[drive]->Open(target.path.c_str(), target.bank)) return false;
-				break;
+			if (!Changes(drive) && drives[drive]->IsOpen()) {
+				layout[drive] = {Action::Mount, drives[drive]->GetPath(), drives[drive]->GetBank()};
 			}
 		}
+		if (layout[0].action != Action::Mount || layout[1].action != Action::Mount ||
+			layout[0].bank != layout[1].bank || layout[0].path != layout[1].path) return true;
+		if (error != nullptr) *error = "the same D88 bank cannot be mounted in both drives";
+		return false;
+	}
+
+	bool Apply(DiskManager* const drives[]) const
+	{
+		// Flush both outgoing disks before either bank is read. The same
+		// writable bank can move from one drive to the other.
+		for (int drive = 0; drive < 2; ++drive) {
+			if (Changes(drive)) drives[drive]->Close();
+		}
+		for (int drive = 1; drive >= 0; --drive) {
+			const Drive& target = drives_[drive];
+			if (target.action == Action::Mount &&
+				!drives[drive]->Open(target.path.c_str(), target.bank)) return false;
+		}
 		return true;
+	}
+
+	bool ApplyOrRestore(DiskManager* const drives[], std::string *error) const
+	{
+		if (!Validate(drives, error)) return false;
+		const auto before = Capture(drives);
+		if (Apply(drives)) return true;
+		if (error != nullptr) *error = "failed to insert D88 media";
+		if (!before.Restore(drives) && error != nullptr)
+			*error += "; previous disks could not be restored";
+		return false;
 	}
 
 private:

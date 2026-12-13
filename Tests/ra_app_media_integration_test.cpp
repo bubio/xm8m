@@ -20,7 +20,10 @@
 #include "event.h"
 #include "pc88.h"
 #include "upd1990a.h"
+#include "upd765a.h"
+#include "disk.h"
 #include "diskmgr.h"
+#include "tapemgr.h"
 #include "diskmountsnapshot.h"
 #include "setting.h"
 #include "platform.h"
@@ -144,15 +147,26 @@ public:
     }
     bool Drop(const std::string& path, std::string* error)
     {
-        if (!app.OpenDroppedDisk(path.c_str(), error)) return false;
-        app.FinishDroppedDiskOpen();
-        return true;
+        return app.OpenDroppedDisk(path.c_str(), error, false);
     }
     bool Startup(const std::vector<DiskSpec>& disks, std::string* error)
     {
         return app.OpenStartupDisks(disks, error);
     }
     bool Launch(int64_t game, std::string* error) { return app.LaunchRaLibraryGame(game, error); }
+    void PrepareStateIo()
+    {
+        app.setting->LoadInitialSettings();
+        app.tapemgr = new TapeManager;
+        Require(app.tapemgr->Init(app.vm), "state fixture tape manager initialization");
+        app.ChangeSystem();
+        SDL_SetMainReady();
+        SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
+        Require(SDL_Init(SDL_INIT_VIDEO) == 0, SDL_GetError());
+        app.window = SDL_CreateWindow("state fixture", 0, 0, 640, 400, SDL_WINDOW_HIDDEN);
+        Require(app.window && app.video->Init(app.window), "state fixture video initialization");
+        Require(app.input->Init(), "state fixture input initialization");
+    }
     int64_t ActiveGameId() const { return app.ra_service->GameSessionSnapshot().game_id; }
     std::string ActiveHash() const { return app.ra_service->GameSessionSnapshot().hash; }
     std::string MediaRoot() const { return app.ra_library->MediaRoot(); }
@@ -244,6 +258,74 @@ public:
         Tick();
         Require(app.ra_service->LoginSnapshot().state==Xm8Ra::RaLoginState::Failed,"fixture login failed");
     }
+    DISK& FdcDisk(int drive)
+    {
+        for (auto* device = app.vm->first_device; device; device = device->next_device) {
+            if (auto* fdc = dynamic_cast<UPD765A*>(device)) return *fdc->get_disk_handler(drive);
+        }
+        std::abort();
+    }
+    Xm8Ra::LaunchProfile LaunchProfile(int64_t game)
+    {
+        Xm8Ra::LaunchProfile profile;
+        std::string error;
+        Require(app.ra_library->LoadLaunchProfile(game, &profile, &error), error);
+        return profile;
+    }
+    void BlockProfileUpdates(int64_t game)
+    {
+        sqlite3* db = nullptr;
+        Require(sqlite3_open_v2(app.ra_library->DatabasePath().c_str(), &db,
+            SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK, "open fixture Library");
+        const auto trigger = "CREATE TRIGGER reject_profile_update BEFORE DELETE ON launch_profiles "
+            "WHEN OLD.game_id = " + std::to_string(game) +
+            " BEGIN SELECT RAISE(ABORT, 'profile write failed'); END";
+        Require(sqlite3_exec(db, trigger.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK,
+            "block only the destination profile update");
+        sqlite3_close(db);
+    }
+    void ReplaceInFlightUnlock(bool accepted)
+    {
+        Xm8Ra::RaPendingUnlockRecord original;
+        original.account = "fixture";
+        original.achievement_id = 1;
+        original.game_hash = ActiveHash();
+        original.unlocked_at = 100;
+        original.mac = Xm8Ra::ComputeRaPendingUnlockMac("fixture-token", original);
+        std::string error;
+        Require(app.ra_library->EnqueuePendingUnlock(original, &original.id, &error), error);
+        Require(app.ra_service->BeginPendingUnlockSync(&error), error);
+        const auto request = http->SentRequests().back();
+        Require(request.post_data.find("a=1") != std::string::npos, "original award is in flight");
+
+        Xm8Ra::RaLibrary other;
+        Require(other.Open(app.ra_library->Root(), &error), error);
+        Require(other.RemovePendingUnlock(original, &error), error);
+        auto replacement = original;
+        replacement.achievement_id = 2;
+        replacement.mac = Xm8Ra::ComputeRaPendingUnlockMac("fixture-token", replacement);
+        Require(other.EnqueuePendingUnlock(replacement, &replacement.id, &error) &&
+            replacement.id == original.id, "a different award reuses the old row ID");
+
+        const std::string body = accepted ? R"({"Success":true,"AchievementID":1})" :
+            R"({"Success":false,"Error":"Refused"})";
+        Xm8Ra::RaHttpResponse response;
+        response.request_id = request.request_id;
+        response.http_status = accepted ? 200 : 400;
+        response.body.assign(body.begin(), body.end());
+        http->Complete(response);
+        Tick();
+
+        std::vector<Xm8Ra::RaPendingUnlockRecord> remaining;
+        Require(other.ListPendingUnlocks(original.account, &remaining, &error) &&
+            remaining.size() == 1 && remaining[0].achievement_id == 2 &&
+            remaining[0].mac == replacement.mac &&
+            remaining[0].status == Xm8Ra::RaPendingUnlockStatus::Pending &&
+            remaining[0].attempt_count == 0, "old response leaves the new award untouched");
+        Require(app.ra_service->BeginPendingUnlockSync(&error) &&
+            http->SentRequests().back().post_data.find("a=2") != std::string::npos,
+            "the replacement award can be sent");
+    }
     void QueueUnlockSync()
     {
         Xm8Ra::RaPendingUnlockRecord record;
@@ -253,9 +335,8 @@ public:
         record.game_hash = ActiveHash();
         record.unlocked_at = 100;
         record.mac = Xm8Ra::ComputeRaPendingUnlockMac("fixture-token", record);
-        int64_t id = 0;
         std::string error;
-        Require(app.ra_library->EnqueuePendingUnlock(record,&id,&error),error);
+        Require(app.ra_library->EnqueuePendingUnlock(record,&record.id,&error),error);
         Require(app.ra_service->BeginPendingUnlockSync(&error),error);
     }
     // Put one unlock into the outbox which must never be sent: either the
@@ -270,16 +351,15 @@ public:
         record.game_hash = "0123456789abcdef0123456789abcdef";
         record.unlocked_at = 100;
         record.mac = Xm8Ra::ComputeRaPendingUnlockMac("fixture-token", record);
-        int64_t id = 0;
         std::string error;
-        Require(app.ra_library->EnqueuePendingUnlock(record,&id,&error),error);
+        Require(app.ra_library->EnqueuePendingUnlock(record,&record.id,&error),error);
         if (edited) {
             sqlite3* db = nullptr;
             Require(sqlite3_open_v2(app.ra_library->DatabasePath().c_str(), &db, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK, "open outbox for editing");
             Require(sqlite3_exec(db, "UPDATE pending_unlocks SET hardcore = 1", nullptr, nullptr, nullptr) == SQLITE_OK, "edit the outbox by hand");
             sqlite3_close(db);
         }
-        else Require(app.ra_library->MarkPendingUnlockAttempt(id, Xm8Ra::RaPendingUnlockStatus::Held, "refused", &error), error);
+        else Require(app.ra_library->MarkPendingUnlockAttempt(record, Xm8Ra::RaPendingUnlockStatus::Held, "refused", &error), error);
         Require(app.ra_service->BeginPendingUnlockSync(&error),error);
     }
     size_t HeldUnlocks() const { return app.ra_service->UnlockSyncSnapshot().held; }
@@ -295,10 +375,10 @@ public:
             app.ra_service->GameSessionSnapshot().state == Xm8Ra::RaGameSessionState::NoGame;
     }
     Xm8Ra::RaLoginState LoginState() const { return app.ra_service->LoginSnapshot().state; }
-    void Login()
+    void Login(Xm8Ra::RaReachabilityState network = Xm8Ra::RaReachabilityState::Reachable)
     {
         std::string error;
-        app.ra_connectivity_tracker.Observe(Xm8Ra::RaReachabilityState::Reachable);
+        app.ra_connectivity_tracker.Observe(network);
         Require(app.ra_service->BeginLoginWithPassword("fixture", "fixture", &error), error);
         Pump(false);
         Require(app.ra_service->LoginSnapshot().state == Xm8Ra::RaLoginState::LoggedIn, "fixture login");
@@ -503,6 +583,124 @@ int main(int, char **)
         return dir;
     };
 
+    // Before the first network observation, a logged-in user can still
+    // identify a game. A known outage boots the disk locally instead.
+    for (bool disconnected : {false,true}) {
+        AppMediaTestAccess f(Dir(disconnected ? "ready-unreachable" : "ready-unknown"),true);
+        f.Login(Xm8Ra::RaReachabilityState::Unknown);
+        if (disconnected) f.Disconnect();
+        const int resets = f.Resets();
+        const auto requests = f.http->SentRequests().size();
+        Require(f.app.OpenDiskFromMenu({triple,0,0},&error),error);
+        f.Expect(0,triple,0);
+        Require(f.Resets() == resets + 1, "Ready menu open boots Drive 1 exactly once");
+        if (disconnected) {
+            Require(f.Session() == Offline && f.http->SentRequests().size() == requests,
+                "known outage starts Offline without identification");
+        }
+        else {
+            f.Pump(true);
+            Require(f.Session() == Active, "unknown reachability allows identification");
+            const auto game = f.LibraryGame();
+            Require(f.Launch(game,&error),error);
+            f.Pump(true);
+            Require(f.Session() == Active, "Library START also identifies with unknown reachability");
+            f.Disconnect();
+            const auto sent = f.http->SentRequests().size();
+            Require(f.Launch(game,&error),error);
+            Require(f.Session() == Offline && f.http->SentRequests().size() == sent,
+                "Library START boots locally during a known outage");
+        }
+    }
+
+    for (const auto mode : modes)
+    for (const int server_game : {0, 5678}) {
+        AppMediaTestAccess f(Dir("stale-drive1-hash-" +
+            std::to_string(static_cast<int>(mode)) + "-" + std::to_string(server_game)), true, mode);
+        f.Register(triple, 0, 1234);
+        f.Register(triple, 1, 1234);
+        f.Login();
+        Require(f.app.OpenDiskFromMenu({triple,0,0}, &error), error);
+        f.Pump(true);
+        Require(f.Session() == Active, "initial game starts");
+
+        // Keep the cached list unchanged and change only the server's answer.
+        f.Register(triple, 1, server_game);
+        const auto requests = f.http->SentRequests().size();
+        const int resets = f.Resets();
+        Require(f.app.ChangeDiskBankFromMenu(0,1,&error), error);
+        f.Expect(0,triple,1);
+        Require(f.Session() == Active && f.Mentions(requests, "r=gameid"),
+            "locally known bank mounts immediately while its notification is pending");
+        f.Pump(true);
+        Require(f.Session() == Offline && f.ActiveGameId() == 0 && f.Resets() == resets,
+            "a different or unregistered server game ends evaluation without resetting");
+        f.Expect(0,triple,1);
+
+        f.app.Reset();
+        f.Pump(server_game != 0, server_game);
+        Require(f.Session() == (server_game == 0 ? Offline : Active) &&
+            f.ActiveGameId() == server_game && f.Resets() == resets + 1,
+            "reset identifies the mounted bank instead of preserving the old session");
+    }
+
+    for (bool accepted : {false, true}) {
+        AppMediaTestAccess f(Dir(accepted ? "old-award-success" : "old-award-rejection"), true);
+        f.Login();
+        Require(f.app.OpenDiskFromMenu({triple,0,0}, &error), error);
+        f.Pump(true);
+        f.ReplaceInFlightUnlock(accepted);
+    }
+
+    {
+        AppMediaTestAccess f(Dir("external-file-switch"), true);
+        f.Register(triple, 0, 1234);
+        f.Register(second, 0, 5678);
+        f.Login();
+        Require(f.app.OpenDiskFromMenu({triple,0,0}, &error), error);
+        f.Pump(true);
+        const int resets = f.Resets();
+        Require(f.Drop(second, &error), error);
+        f.Expect(0,second,0);
+        Require(f.Resets() == resets + 1 && f.Session() == Starting,
+            "the shared external-file entry point boots a different game once");
+        f.Pump(true, 5678);
+        Require(f.Session() == Active && f.ActiveGameId() == 5678,
+            "the incoming game becomes the active RA title");
+    }
+
+    {
+        AppMediaTestAccess f(Dir("truncated-working-copy"), true);
+        f.Register(multi, 0, 1234);
+        f.Login();
+        Require(f.app.OpenDiskFromMenu({multi,0,0}, &error), error);
+        f.Pump(true);
+        const auto game = f.LibraryGame();
+        const std::string working = f.WorkingPath(0);
+        auto& disk = f.FdcDisk(0);
+        Require(disk.get_sector(0,0,0), "read the intact first bank");
+        const uint8_t saved = disk.sector[0] ^ 0xff;
+        disk.sector[0] = saved;
+        Require(f.app.EjectDiskFromMenu(0, &error), error);
+
+        constexpr size_t first_sector = 0x2b0 + 16;
+        std::vector<uint8_t> bytes;
+        Require(Xm8Ra::ReadRaFile(working, &bytes, 65536, &error) &&
+            bytes.size() > first_sector + 1 && bytes[first_sector] == saved,
+            "the first-bank save has reached the working copy");
+        bytes.pop_back(); // Truncate only the last bank.
+        Require(Xm8Ra::WriteRaFile(working, bytes.data(), bytes.size(), &error), error);
+
+        std::vector<uint8_t> after;
+        Require(!f.Launch(game, &error) &&
+            Xm8Ra::ReadRaFile(working, &after, 65536, &error) && after == bytes,
+            "Library START keeps the unreadable copy byte for byte");
+        Require(!f.app.OpenDiskFromMenu({multi,0,0}, &error) &&
+            Xm8Ra::ReadRaFile(working, &after, 65536, &error) && after == bytes,
+            "menu Open keeps the unreadable copy byte for byte");
+        f.ExpectEmpty(0);
+    }
+
     // Drive 2 never involves RA: a save disk RA has never heard of, a disk of
     // another game and any bank keep the running session, without a reset,
     // a wait or a request, whether or not RA is reachable.
@@ -663,6 +861,87 @@ int main(int, char **)
             "Drive 2 does not decide whether a new session may activate");
         Require(!f.Mentions(sent, f.BankHash(unregistered,0)), "Drive 2 is never sent to RA");
     }
+    {
+        AppMediaTestAccess f(Dir("move-written-bank"), true);
+        f.Register(multi, 0, 1234);
+        f.Register(multi, 1, 1234);
+        f.Login();
+        Require(f.app.OpenDiskFromMenu({multi,0,1}, &error), error);
+        f.Pump(true);
+
+        auto& anchor = f.FdcDisk(0);
+        Require(anchor.get_sector(0, 0, 0), "read writable bank in Drive 1");
+        const uint8_t saved = anchor.sector[0] ^ 0xff;
+        anchor.sector[0] = saved;
+
+        Require(!f.app.OpenDiskFromMenu({multi,1,1}, &error) &&
+            error.find("same D88 bank") != std::string::npos,
+            "reject duplicate mounting of the writable bank");
+        f.ExpectEmpty(1);
+        Require(anchor.get_sector(0, 0, 0) && anchor.sector[0] == saved,
+            "rejecting duplicate mounting preserves the in-memory save");
+
+        bool drive2_open = false;
+        Require(f.app.OpenDiskPairFromMenu(multi, &drive2_open, &error) && drive2_open, error);
+        auto& companion = f.FdcDisk(1);
+        Require(companion.get_sector(0, 0, 0) && companion.sector[0] == saved,
+            "Drive 2 sees the latest save when Open 1&2 moves the writable bank");
+        const uint8_t next_save = companion.sector[1] ^ 0xff;
+        companion.sector[1] = next_save;
+        Require(f.app.EjectDiskFromMenu(1, &error), error);
+        Require(f.app.OpenDiskFromMenu({multi,1,1}, &error), error);
+        Require(companion.get_sector(0, 0, 0) && companion.sector[0] == saved &&
+            companion.sector[1] == next_save, "both saves persist when the bank is reopened");
+    }
+    {
+        AppMediaTestAccess f(Dir("profile-write-failure"), true);
+        f.Register(triple, 0, 1234);
+        f.Register(triple, 1, 1234);
+        f.Register(multi, 0, 1234);
+        f.Login();
+        Require(f.app.OpenDiskFromMenu({triple,0,0}, &error), error);
+        f.Pump(true);
+        const auto source_game = f.MediaLibraryGame(multi);
+        const auto original_profile = f.LaunchProfile(source_game);
+        Require(source_game != f.LibraryGame() && original_profile.drives[0].assigned,
+            "same-title media starts in a separate Library entry");
+        f.BlockProfileUpdates(f.LibraryGame());
+        const auto hash = f.ActiveHash();
+        const auto resets = f.Resets();
+        Require(f.app.OpenDiskFromMenu({unregistered,1,0}, &error), error);
+        f.Expect(1,unregistered,0);
+        Require(!f.app.ChangeDiskBankFromMenu(0,1,&error), "Drive 1 profile write failure rejects the bank change");
+        Require(!f.app.OpenDiskPairFromMenu(multi,nullptr,&error), "pair profile write failure restores both drives");
+        Require(error.find("profile write failed") != std::string::npos,
+            "the failure happens when saving the profile after the merge");
+        const auto restored_profile = f.LaunchProfile(source_game);
+        Require(restored_profile.drives[0].assigned &&
+            restored_profile.drives[0].media_md5 == original_profile.drives[0].media_md5 &&
+            f.MediaLibraryGame(multi) == source_game,
+            "failed destination save restores the source Library entry, media and profile");
+        f.Expect(0,triple,0); f.Expect(1,unregistered,0);
+        Require(f.Session() == Active && f.ActiveHash() == hash && f.Resets() == resets,
+            "profile write failure preserves the running game");
+    }
+    // Replacing a pair must save the companion for the new game only.
+    {
+        AppMediaTestAccess f(Dir("switch-game-and-save-disk"), true);
+        f.Register(triple, 0, 1234);
+        f.Register(third, 0, 5678);
+        f.Login();
+        Require(f.app.OpenDiskSpecsFromMenu({{triple,0,0},{unregistered,1,0}}, &error), error);
+        f.Pump(true);
+        const auto first_game = f.LibraryGame();
+        Require(f.app.OpenDiskSpecsFromMenu({{third,0,0},{second,1,0}}, &error), error);
+        f.Pump(true, 5678);
+        const auto second_game = f.LibraryGame();
+        Require(first_game != second_game, "two distinct Library games");
+        Require(f.Launch(first_game, &error), error);
+        f.Expect(0,triple,0); f.Expect(1,unregistered,0);
+        f.Pump(true);
+        Require(f.Launch(second_game, &error), error);
+        f.Expect(0,third,0); f.Expect(1,second,0);
+    }
     // A separate D88 can identify as a game already registered by another
     // container. Keep one Library identity and persist the new launch layout.
     for (const auto mode : modes) {
@@ -723,6 +1002,45 @@ int main(int, char **)
         Require(f.Session() == Active && f.Resets() == resets + 1, "START restores both drives with one reset and starts RA");
         Require(!f.Mentions(sent, f.BankHash(unregistered,0)), "the restored save disk is never sent to RA");
     }
+    {
+        AppMediaTestAccess f(Dir("state-missing-save-disk"), true, Xm8Ra::RaPlayMode::Casual);
+        f.PrepareStateIo();
+        f.Register(single, 0, 1234);
+        f.Login();
+        Require(f.Startup({{single, 0, 0}, {unregistered, 1, 0}}, &error), error);
+        f.Pump(true);
+        Require(f.Session() == Active && f.app.Save(1), "save Casual state with a companion disk");
+        Require(f.app.Load(1), "load complete Casual state before removing any media");
+        const auto working = f.WorkingPath(1);
+        Require(f.app.EjectDiskFromMenu(1, &error), error);
+        Require(Xm8Ra::MoveRaFile(working, working + ".away", false, &error), error);
+        Require(!f.app.Load(1), "state load rejects a missing companion working copy");
+        f.Expect(0, single, 0);
+        f.ExpectEmpty(1);
+        Require(f.Session() == Active, "failed load preserves the current RA session");
+        Require(Xm8Ra::MoveRaFile(working + ".away", working, false, &error), error);
+        Require(f.app.Load(1), "state load succeeds when both working copies are available");
+        f.Expect(1, unregistered, 0);
+
+        auto& disk = f.FdcDisk(1);
+        Require(disk.get_sector(0, 0, 0), "read companion before creating an older state");
+        const uint8_t older = disk.sector[0] ^ 0x55;
+        disk.sector[0] = older;
+        Require(f.app.Save(2), "save a state with an unflushed disk write");
+        const uint8_t latest = disk.sector[0] ^ 0xaa;
+        disk.sector[0] = latest;
+        Require(f.app.EjectDiskFromMenu(1, &error), error);
+        Require(!f.app.Load(2), "reject a state that would overwrite a newer disk save");
+        f.ExpectEmpty(1);
+        Require(f.Session() == Active, "disk conflict preserves the current RA session");
+        Require(f.app.OpenDiskFromMenu({unregistered, 1, 0}, &error), error);
+        auto& reopened = f.FdcDisk(1);
+        Require(reopened.get_sector(0, 0, 0) && reopened.sector[0] == latest,
+            "the newer save remains on disk after rejecting the old state");
+        reopened.sector[0] = older;
+        Require(f.app.EjectDiskFromMenu(1, &error), error);
+        Require(f.app.Load(2), "load succeeds when the disk already matches the saved buffer");
+    }
     // D&D during a running game: disks of that game are mounted, the VM is
     // reset once and the session is kept, without identifying again.
     for (const auto mode : modes) {
@@ -751,7 +1069,7 @@ int main(int, char **)
         f.Register(third,0,1234);
         if (accepted) f.Register(multi,0,5678);
         f.Login();
-        Require(f.app.OpenDiskSpecsFromMenu({{third,0,0},{third,1,0}},&error), error);
+        Require(f.app.OpenDiskSpecsFromMenu({{third,0,0},{unregistered,1,0}},&error), error);
         f.Pump(true);
         Require(f.ActiveGameId() == 1234, "old RA game identity");
         const int resets = f.Resets();
@@ -869,9 +1187,12 @@ int main(int, char **)
     }
     // A retained unlock is synchronised before identification, but never
     // forever: an acknowledgement releases the launch, and a server which does
-    // not answer releases it after the deadline with the unlock still queued.
+    // not answer releases it after the deadline with the unlock still queued
+    // for the next run.
     for (bool answered : {true,false}) {
-        AppMediaTestAccess f(Dir(std::string("reset-await-outbox-") + (answered ? "ack" : "deadline")),true);
+        const auto fixture_root = Dir(std::string("reset-await-outbox-") + (answered ? "ack" : "deadline"));
+        auto fixture = std::make_unique<AppMediaTestAccess>(fixture_root, true);
+        auto& f = *fixture;
         f.Login();
         Require(f.app.OpenDiskFromMenu({triple,0,0},&error),error);
         f.Pump(true);
@@ -900,6 +1221,13 @@ int main(int, char **)
             f.Expect(0,triple,0);
         }
         Require(f.Resets()==resets+1, "the game boots exactly once either way");
+        if (!answered) {
+            fixture.reset();
+            AppMediaTestAccess restarted(fixture_root, true);
+            restarted.Login();
+            Require(restarted.Mentions(0, "r=awardachievement") && restarted.QueuedUnlocks() == 0,
+                "next login resends and clears the unlock from the reopened Library");
+        }
     }
     // An unlock which is never sent (refused by the server, or edited in the
     // outbox file) is kept and reported, and no longer keeps games from
@@ -1146,10 +1474,10 @@ int main(int, char **)
 
         const auto lost = dir + "/lost-before-commit.d88";
         Require(Xm8Ra::CopyRaFile(third,lost,&error), error);
-        targets.Mount({lost,1,0});
+        targets.Mount({lost,0,0});
         Require(Xm8Ra::RemoveRaFile(lost,&error), error);
-        Require(!targets.Apply(f.app.GetDiskManager()), "second-drive apply failure is reported");
-        f.Expect(0,triple,2); // Sequential application happened before the failure.
+        Require(!targets.Apply(f.app.GetDiskManager()), "Drive 1 failure is reported after mounting Drive 2");
+        f.Expect(1,third,0); // Drive 2 was mounted first.
         Require(previous.Restore(f.app.GetDiskManager()), "restore after partial application");
         f.Expect(0,single,0); f.Expect(1,second,0);
 

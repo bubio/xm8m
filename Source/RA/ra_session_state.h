@@ -28,6 +28,10 @@ inline RaSessionState TransitionRaSession(RaSessionState state,
 		return RaSessionState::Ready;
 	}
 
+	if (signal == RaSessionSignal::SessionInvalidated) {
+		return RaSessionState::Offline;
+	}
+
 	switch (state) {
 	case RaSessionState::Ready:
 		return signal == RaSessionSignal::BeginLaunch ?
@@ -36,8 +40,7 @@ inline RaSessionState TransitionRaSession(RaSessionState state,
 		if (signal == RaSessionSignal::LaunchSucceeded) {
 			return RaSessionState::Active;
 		}
-		if (signal == RaSessionSignal::LaunchFailed ||
-			signal == RaSessionSignal::SessionInvalidated) {
+		if (signal == RaSessionSignal::LaunchFailed) {
 			return RaSessionState::Offline;
 		}
 		return state;
@@ -45,16 +48,10 @@ inline RaSessionState TransitionRaSession(RaSessionState state,
 		if (signal == RaSessionSignal::Disconnected) {
 			return RaSessionState::ActiveDisconnected;
 		}
-		if (signal == RaSessionSignal::SessionInvalidated) {
-			return RaSessionState::Offline;
-		}
 		return state;
 	case RaSessionState::ActiveDisconnected:
 		if (signal == RaSessionSignal::Reconnected) {
 			return RaSessionState::Active;
-		}
-		if (signal == RaSessionSignal::SessionInvalidated) {
-			return RaSessionState::Offline;
 		}
 		return state;
 	case RaSessionState::Offline:

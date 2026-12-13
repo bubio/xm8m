@@ -224,10 +224,10 @@ Setting::~Setting()
 }
 
 //
-// Init()
-// initialize
+// InitPaths()
+// locate the settings directory and file
 //
-bool Setting::Init()
+bool Setting::InitPaths()
 {
 	// directory
 #ifdef __ANDROID__
@@ -260,7 +260,11 @@ bool Setting::Init()
 	}
 	strcpy(setting_path, setting_dir);
 	strcat(setting_path, SETTING_FILENAME);
+	return true;
+}
 
+void Setting::LoadInitialSettings()
+{
 	// default settings (misc)
 	config.use_direct_input = false;
 	config.disable_dwm = false;
@@ -303,7 +307,6 @@ bool Setting::Init()
 
 	// load
 	Load();
-	return true;
 }
 
 //

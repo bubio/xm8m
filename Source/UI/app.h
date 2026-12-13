@@ -300,22 +300,10 @@ private:
 										// restore persistent settings
 	bool ProbeDisk(const DiskSpec& spec, int *banks, std::string *error);
 										// validate disk specification
-	struct PreparedDisk {
-		DiskSpec spec;
-#ifdef XM8_ENABLE_RETROACHIEVEMENTS
-		Xm8Ra::ImportedMedia media;
-#endif
-	};
-	bool OpenDiskFromUser(const DiskSpec& spec, std::string *error,
-		bool open_pair = false, bool reset_after_commit = false,
-		const PreparedDisk *prepared = NULL);
-										// open one disk
+	enum class PairDrive2 { AsSpecified, Close, NextBank };
 	bool OpenDiskSpecsFromUser(const std::vector<DiskSpec>& specs,
-		std::string *error, bool close_drive2, bool reset_after_commit);
-										// shared menu/CLI/playlist batch
+		std::string *error, PairDrive2 pair, bool caller_will_reset);
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
-	bool OpenLocalDiskBatch(const std::vector<DiskSpec>& specs,
-		std::string *error, bool close_drive2);
 	struct RaResolvedDisk {
 		Xm8Ra::RaDiskAction action = Xm8Ra::RaDiskAction::MountLocal;
 										// RA consequence of this mount
@@ -326,9 +314,10 @@ private:
 		bool same_title = false;
 										// known to belong to the running RA game
 	};
+	bool MountRaDisks(const DiskMountTargets& targets, const RaResolvedDisk media[],
+		bool caller_will_reset, std::string *error);
 	bool ResolveDiskForRaMode(const DiskSpec& spec, DiskSpec *resolved,
-		RaResolvedDisk *ra_disk, std::string *error,
-		const Xm8Ra::ImportedMedia *prepared = NULL);
+		RaResolvedDisk *ra_disk, std::string *error);
 										// resolve disk to RA working copy
 	Xm8Ra::RaMediaRelation ClassifyRaMediaForCurrentGame(
 		const std::string& ra_hash) const;
@@ -336,8 +325,8 @@ private:
 	bool ClassifyRaDisk(int drive, RaResolvedDisk *ra_disk,
 		std::string *error);
 										// choose the RA consequence of a mount
-	void JoinRaActiveLibraryGame(int64_t media_library_game);
-										// share the running title's Library game
+	void ResetVmForRa();
+	void ProcessRaPendingLaunch();
 	void CommitRaDiskAction(const RaResolvedDisk& ra_disk,
 		bool caller_will_reset);
 										// apply the RA consequence after mounting
@@ -358,10 +347,8 @@ private:
 										// start or commit idle library synchronization
 	bool RememberRaSourceDirForMountedDisk(int drive);
 										// remember source dir for mounted RA media
-	bool RememberRaLaunchDriveForMountedDisk(int drive, std::string *error);
-										// persist a mounted disk in its RA launch profile
-	bool RememberRaLaunchPairForMountedDisks(std::string *error);
-										// persist both drives in one launch-profile transaction
+	bool RememberRaLaunchProfile(bool update_drive1, bool update_drive2,
+		std::string *error, int64_t merge_target, const std::vector<int64_t>& merge_sources);
 	bool EnsureRaService(std::string *error);
 										// create RA service if needed
 	bool SaveRaModeSetting(bool enabled, std::string *error);
@@ -386,8 +373,8 @@ private:
 	void BeginRaSessionForMedia(const std::string& md5, int64_t game_id);
 	void RetryRaSavedLoginForLaunch();
 	void ActivateRaLoadedGame();
-	void FailRaPendingLaunch(const std::string& message);
 										// begin RA session for media hash
+	bool IsRaLaunchUnreachable() const;
 	void BeginRaSessionForMountedDrive1();
 										// begin RA session for mounted drive 1
 	static void RaHostFrameComplete(void *userdata);
@@ -463,6 +450,7 @@ private:
 										// draw RA notice overlay
 	bool IsRaOverlayDrawingEnabled() const;
 										// keep rich-overlay drawing and input ownership aligned
+	Xm8Ra::RaStateMode GetRaStateMode(bool hardcore_debug) const;
 	bool GetRaStateContext(int slot, Xm8Ra::RaStateMode requested_mode,
 		Xm8Ra::RaStateExpectation *expected,
 		std::string *path, std::string *error) const;
@@ -475,7 +463,7 @@ private:
 										// Hardcore menu overlays a running VM
 #endif
 	bool LoadStateBody(FILEIO *fileio, int previous_audio_frequency,
-		bool preserve_ra_session = false);
+		bool preserve_ra_session = false, bool protect_disk_saves = false);
 										// load already-open legacy XM8 state body
 	bool SaveStateBody(FILEIO *fileio);
 										// save legacy XM8 state body
@@ -483,8 +471,7 @@ private:
 										// rebuild VM with explicit RA lifecycle policy
 	bool OpenStartupDisks(const std::vector<DiskSpec>& disks, std::string *error);
 										// open CLI disks
-	void FinishDroppedDiskOpen();
-	bool OpenDroppedDisk(const char *path, std::string *error);
+	bool OpenDroppedDisk(const char *path, std::string *error, bool leave_menu);
 										// open D&D disk
 
 	// mode

@@ -43,7 +43,6 @@ uint64_t RaRcClientHttpBridge::BeginServerCall(const rc_api_request_t *request,
 	PendingCall pending;
 	pending.callback = callback;
 	pending.callback_data = callback_data;
-	pending.generation = current_generation_;
 	pending_[http_request.request_id] = pending;
 	last_issued_request_id_ = http_request.request_id;
 
@@ -67,9 +66,6 @@ void RaRcClientHttpBridge::DrainCompleted()
 
 		const PendingCall call = pending->second;
 		pending_.erase(pending);
-		if (call.generation != current_generation_) {
-			continue;
-		}
 
 		// Several rcheevos JSON helpers honor body_length while locating
 		// fields, then pass a field pointer to libc string functions. Keep a
@@ -125,19 +121,9 @@ void RaRcClientHttpBridge::AbortAllWithoutCallbacks()
 	}
 }
 
-void RaRcClientHttpBridge::AdvanceGeneration()
-{
-	current_generation_++;
-}
-
 size_t RaRcClientHttpBridge::PendingCount() const
 {
 	return pending_.size();
-}
-
-uint64_t RaRcClientHttpBridge::CurrentGeneration() const
-{
-	return current_generation_;
 }
 
 uint64_t RaRcClientHttpBridge::LastIssuedRequestId() const
