@@ -168,6 +168,40 @@ void Android_GetSafeArea(int *left, int *right)
 	*right = SDL_AtomicGet(&safe_area_right);
 }
 
+// horizontal hinge of a foldable (surface pixels, -1 for none)
+static SDL_atomic_t fold_top = { -1 };
+static SDL_atomic_t fold_bottom = { -1 };
+
+//
+// nativeFold()
+// set the hinge which splits the window into upper / lower screens
+//
+JNIEXPORT void JNICALL Java_net_retropc_pi_XM8_nativeFold(JNIEnv *env, jclass jcls, jint top, jint bottom)
+{
+	(void)env;
+	(void)jcls;
+	if ((top <= 0) || (bottom < top)) {
+		top = -1;
+		bottom = -1;
+	}
+	SDL_AtomicSet(&fold_bottom, (int)bottom);
+	SDL_AtomicSet(&fold_top, (int)top);
+}
+
+//
+// Android_GetFold()
+// get the hinge (top / bottom in window pixels, -1 for none)
+//
+void Android_GetFold(int *top, int *bottom)
+{
+	*top = SDL_AtomicGet(&fold_top);
+	*bottom = SDL_AtomicGet(&fold_bottom);
+	if ((*top < 0) || (*bottom < *top)) {
+		*top = -1;
+		*bottom = -1;
+	}
+}
+
 // nativeBuildVer()
 // set Build.VERSION.SDK_INT
 //

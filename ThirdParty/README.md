@@ -49,6 +49,9 @@ with PNG and JPEG enabled and file I/O, HDR, and linear-float APIs disabled.
 - `rcheevos-MIT.txt`: rcheevos license text
 - `stb-MIT-or-Public-Domain.txt`: stb dual-license text
 - `SQLite-Public-Domain.txt`: SQLite public-domain notice and source reference
+- `Apache-2.0.txt`: license text of the AndroidX, Kotlin and other Maven
+  libraries in the Android APK (Android only; taken from the androidx.window
+  1.4.0 AAR)
 
 The repository contains both a GPLv2 root license and GPLv3 notices on xBRZ.
 This manifest preserves both notices and does not assert that the combined

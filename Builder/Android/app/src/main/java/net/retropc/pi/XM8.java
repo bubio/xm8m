@@ -158,6 +158,20 @@ public class XM8 extends SDLActivity {
     private static final int ROTATION_LANDSCAPE = 1;
     private static final int ROTATION_PORTRAIT = 2;
     private int mRotationMode = ROTATION_AUTO;
+    private FoldTracker mFoldTracker;
+
+    private void startFoldTracker() {
+        // androidx.window requires API 21; foldables run Android 10 or later.
+        if (Build.VERSION.SDK_INT < 21 || mSurface == null) return;
+        if (mFoldTracker == null) {
+            mFoldTracker = new FoldTracker(this, new FoldTracker.Listener() {
+                @Override public void onFold(int top, int bottom) {
+                    nativeFold(top, bottom);
+                }
+            });
+        }
+        mFoldTracker.start(mSurface);
+    }
 
     private void installSafeAreaInsets() {
         // WindowInsets listeners are unavailable on Android 4.4 (API 19).
@@ -346,6 +360,7 @@ public class XM8 extends SDLActivity {
     private native void nativeSkipMain(int skip);
     private native void nativeDelete();
     private static native void nativeSafeArea(int left, int right);
+    private static native void nativeFold(int top, int bottom);
     private static native void nativeRaHttpComplete(long requestId, int result,
             int status, String contentType, byte[] body, String error);
     private static native void nativeRaLoginSubmitted(String username, String password);
@@ -412,6 +427,7 @@ public class XM8 extends SDLActivity {
         Log.i(LOG_TAG, "onStart");
         // super class
         super.onStart();
+        startFoldTracker();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             if (checkStartActivity()) {
@@ -503,6 +519,12 @@ public class XM8 extends SDLActivity {
         super.onResume();
 
         setupWindow();
+    }
+
+    @Override
+    protected void onStop() {
+        if (mFoldTracker != null) mFoldTracker.stop();
+        super.onStop();
     }
 
     @Override
