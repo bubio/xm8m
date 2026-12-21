@@ -206,6 +206,31 @@ int main(int, char**)
 		h.Layout(1400, 800, false);
 		h.Point(60, 0, 0, 0); h.Point(700, 400, 320, 200);
 		h.Outside(59, 200); h.Outside(1340, 200);
+		{
+			// Android landscape: softkey halves at the window edges, game unchanged.
+			Video& v = h.Display();
+			int x = 10, y = 400;
+			v.SetSoftKeyEdge(true);
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 5 && y == 200, "edge softkey left half");
+			x = 1399; y = 799;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 639 && y == 399, "edge softkey right half");
+			x = 700; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == -1, "between the halves hits no key");
+			x = 900; y = 400;
+			Require(v.ConvertSoftKeyPointFree(false, &x, &y) && x == 450, "stick keeps the left half mapping");
+			x = 700; y = 400;
+			Require(v.ConvertSoftKeyPointFree(true, &x, &y) && x == 290, "right key keeps the right half mapping");
+			h.Point(700, 400, 320, 200);
+			v.SetSoftKeyEdge(false);
+			x = 60; y = 0;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 0 && y == 0, "edge off restores overlay mapping");
+			h.Layout(1280, 800, false);
+			v.SetSoftKeyEdge(true);
+			x = 640; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 320 && y == 200, "no side margin keeps overlay mapping");
+			v.SetSoftKeyEdge(false);
+			h.Layout(1400, 800, false);
+		}
 		h.Layout(1280, 1000, false);
 		h.Point(640, 500, 320, 200); h.Outside(640, 99); h.Outside(640, 900);
 		h.Layout(640, 418, true);

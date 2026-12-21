@@ -346,6 +346,25 @@ bool SoftKey::IsPress()
 }
 
 //
+// IsRightSide()
+// key is in the right half
+//
+bool SoftKey::IsRightSide()
+{
+	return key_rect.x >= (SCREEN_WIDTH / 2);
+}
+
+//
+// IsAcrossCenter()
+// key spans the center line (it can not be split to both edges)
+//
+bool SoftKey::IsAcrossCenter()
+{
+	return (key_rect.x < (SCREEN_WIDTH / 2)) &&
+		((key_rect.x + key_rect.w) > (SCREEN_WIDTH / 2));
+}
+
+//
 // IsCapture()
 // check this key owns the finger
 //

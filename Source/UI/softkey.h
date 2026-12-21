@@ -91,6 +91,10 @@ public:
 										// check press
 	virtual bool IsCapture(int finger);
 										// check this key owns the finger
+	bool IsRightSide();
+										// key is in the right half
+	bool IsAcrossCenter();
+										// key spans the center line
 	virtual void LostFocus();
 										// lost focus
 

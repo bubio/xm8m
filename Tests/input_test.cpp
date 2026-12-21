@@ -59,8 +59,9 @@ void Video::SetSoftKey(bool, bool) {}
 void Video::UpdateSoftKey() {}
 bool Video::ConvertSoftKeyPoint(int*, int*) { return true; }
 bool Video::ConvertSoftKeyFinger(float, float, int*, int*) { return false; }
-bool Video::ConvertSoftKeyFingerFree(float, float, int*, int*) { return false; }
-bool Video::ConvertSoftKeyPointFree(int*, int*) { return true; }
+bool Video::ConvertSoftKeyFingerFree(float, float, bool, int*, int*) { return false; }
+bool Video::ConvertSoftKeyPointFree(bool, int*, int*) { return true; }
+void Video::SetSoftKeyEdge(bool) {}
 Font::Font(App*) {}
 Font::~Font() {}
 void Font::DrawSoftKeyRect(Uint32*, SDL_Rect*, Uint32, Uint32) {}
