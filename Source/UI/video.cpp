@@ -935,20 +935,28 @@ int Video::RenderSoftKey()
 	SDL_Rect src;
 	SDL_Rect left;
 	SDL_Rect right;
+	int width;
+	int height;
 	int ret;
 
 	if (IsSoftKeyEdge() == false) {
 		return SDL_RenderCopy(renderer, softkey_texture, NULL, &draw_rect);
 	}
 
+	// the texture is scaled up when image interpolation is on
+	ret = SDL_QueryTexture(softkey_texture, NULL, NULL, &width, &height);
+	if (ret != 0) {
+		return ret;
+	}
+
 	GetSoftKeyEdgeRect(&left, &right);
 	src.x = 0;
 	src.y = 0;
-	src.w = SCREEN_WIDTH / 2;
-	src.h = SCREEN_HEIGHT;
+	src.w = width / 2;
+	src.h = height;
 	ret = SDL_RenderCopy(renderer, softkey_texture, &src, &left);
 	if (ret == 0) {
-		src.x = SCREEN_WIDTH / 2;
+		src.x = width / 2;
 		ret = SDL_RenderCopy(renderer, softkey_texture, &src, &right);
 	}
 	return ret;
