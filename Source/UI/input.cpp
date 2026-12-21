@@ -512,10 +512,34 @@ void Input::ChangeList(bool next, bool prev)
 		break;
 	}
 
+#ifdef __ANDROID__
+	// landscape: the halves go to the window edges unless a key spans the center
+	video->SetSoftKeyEdge(IsSplittable());
+#endif // __ANDROID__
+
 	// display
 	DrawList(true);
 	video->SetSoftKey(true);
 	key_disp = true;
+}
+
+//
+// IsSplittable()
+// no key of the current list spans the center line
+//
+bool Input::IsSplittable()
+{
+	SoftKey *list;
+
+	list = key_list;
+	while (list != NULL) {
+		if (list->IsAcrossCenter() == true) {
+			return false;
+		}
+		list = list->GetNext();
+	}
+
+	return true;
 }
 
 //
@@ -923,7 +947,7 @@ void Input::OnMouseMotion(SDL_Event *e)
 	if (GetCapture(-1) != NULL) {
 		x = e->motion.x;
 		y = e->motion.y;
-		if (video->ConvertSoftKeyPointFree(&x, &y) == true) {
+		if (video->ConvertSoftKeyPointFree(GetCapture(-1)->IsRightSide(), &x, &y) == true) {
 			OnInputCommon(x, y, (e->motion.state & SDL_BUTTON_LMASK) != 0, -1);
 		}
 		return;
@@ -1179,19 +1203,25 @@ void Input::OnFingerMotion(SDL_Event *e)
 {
 	int x;
 	int y;
+	SoftKey *capture;
 
 	SDL_assert(e->tfinger.fingerId >= 0);
+
+	// the virtual stick keeps tracking outside the softkey area,
+	// mapped by its own half when the halves are at the window edges
+	capture = GetCapture((int)e->tfinger.fingerId);
+	if (capture != NULL) {
+		if (video->ConvertSoftKeyFingerFree(e->tfinger.x, e->tfinger.y,
+			capture->IsRightSide(), &x, &y) == true) {
+			OnInputCommon(x, y, true, (int)e->tfinger.fingerId);
+		}
+		return;
+	}
 
 	// convert finger
 	x = 0;
 	y = 0;
 	if (video->ConvertSoftKeyFinger(e->tfinger.x, e->tfinger.y, &x, &y) == false) {
-		// the virtual stick keeps tracking outside the softkey area
-		if ((GetCapture((int)e->tfinger.fingerId) != NULL) &&
-			(video->ConvertSoftKeyFingerFree(e->tfinger.x, e->tfinger.y, &x, &y) == true)) {
-			OnInputCommon(x, y, true, (int)e->tfinger.fingerId);
-			return;
-		}
 		OnInputMove(NULL, (int)e->tfinger.fingerId);
 		return;
 	}
@@ -1871,17 +1901,17 @@ const softkey_param Input::softkey_functen[35 + 1] = {
 
 	{  2 + 7 * 0, 12 + 7 * 1, 13, 6, 1, "SPACE", (int)SDL_SCANCODE_SPACE },
 
-	{  2 + 7 * 0 + 9 * 0, 12 + 7 * 3, 8, 6, 1, "f""\xa5""1", (int)SDL_SCANCODE_F1 },
-	{  2 + 7 * 0 + 9 * 1, 12 + 7 * 3, 8, 6, 1, "f""\xa5""2", (int)SDL_SCANCODE_F2 },
-	{  2 + 7 * 0 + 9 * 2, 12 + 7 * 3, 8, 6, 1, "f""\xa5""3", (int)SDL_SCANCODE_F3 },
-	{  2 + 7 * 0 + 9 * 3, 12 + 7 * 3, 8, 6, 1, "f""\xa5""4", (int)SDL_SCANCODE_F4 },
-	{  2 + 7 * 0 + 9 * 4, 12 + 7 * 3, 8, 6, 1, "f""\xa5""5", (int)SDL_SCANCODE_F5 },
+	{  2 + 7 * 0, 12 + 7 * 3, 6, 6, 1, "f""\xa5""1", (int)SDL_SCANCODE_F1 },
+	{  2 + 7 * 1, 12 + 7 * 3, 6, 6, 1, "f""\xa5""2", (int)SDL_SCANCODE_F2 },
+	{  2 + 7 * 2, 12 + 7 * 3, 6, 6, 1, "f""\xa5""3", (int)SDL_SCANCODE_F3 },
+	{  2 + 7 * 3, 12 + 7 * 3, 6, 6, 1, "f""\xa5""4", (int)SDL_SCANCODE_F4 },
+	{  2 + 7 * 4, 12 + 7 * 3, 6, 6, 1, "f""\xa5""5", (int)SDL_SCANCODE_F5 },
 
-	{  2 + 7 * 0 + 9 * 0, 12 + 7 * 4, 8, 6, 1, "f""\xa5""6", (int)SDL_SCANCODE_F6 },
-	{  2 + 7 * 0 + 9 * 1, 12 + 7 * 4, 8, 6, 1, "f""\xa5""7", (int)SDL_SCANCODE_F7 },
-	{  2 + 7 * 0 + 9 * 2, 12 + 7 * 4, 8, 6, 1, "f""\xa5""8", (int)SDL_SCANCODE_F8 },
-	{  2 + 7 * 0 + 9 * 3, 12 + 7 * 4, 8, 6, 1, "f""\xa5""9", (int)SDL_SCANCODE_F9 },
-	{  2 + 7 * 0 + 9 * 4, 12 + 7 * 4, 8, 6, 1, "f""\xa5""10", (int)SDL_SCANCODE_F10 },
+	{  2 + 7 * 0, 12 + 7 * 4, 6, 6, 1, "f""\xa5""6", (int)SDL_SCANCODE_F6 },
+	{  2 + 7 * 1, 12 + 7 * 4, 6, 6, 1, "f""\xa5""7", (int)SDL_SCANCODE_F7 },
+	{  2 + 7 * 2, 12 + 7 * 4, 6, 6, 1, "f""\xa5""8", (int)SDL_SCANCODE_F8 },
+	{  2 + 7 * 3, 12 + 7 * 4, 6, 6, 1, "f""\xa5""9", (int)SDL_SCANCODE_F9 },
+	{  2 + 7 * 4, 12 + 7 * 4, 6, 6, 1, "f""\xa5""10", (int)SDL_SCANCODE_F10 },
 
 	{ 50 + 7 * 0, 12 + 7 * 0, 6, 6, 1, "CLR", (int)SDL_SCANCODE_HOME },
 	{ 50 + 7 * 1, 12 + 7 * 0, 6, 6, 1, "HELP", (int)SDL_SCANCODE_END },
@@ -1923,17 +1953,17 @@ const softkey_param Input::softkey_tenfunc[35 + 1] = {
 
 	{ 50 + 7 * 2, 12 + 7 * 1, 13, 6, 1, "SPACE", (int)SDL_SCANCODE_SPACE },
 
-	{ 33 + 7 * 0 + 9 * 0, 12 + 7 * 3, 8, 6, 1, "f""\xa5""1", (int)SDL_SCANCODE_F1 },
-	{ 33 + 7 * 0 + 9 * 1, 12 + 7 * 3, 8, 6, 1, "f""\xa5""2", (int)SDL_SCANCODE_F2 },
-	{ 33 + 7 * 0 + 9 * 2, 12 + 7 * 3, 8, 6, 1, "f""\xa5""3", (int)SDL_SCANCODE_F3 },
-	{ 33 + 7 * 0 + 9 * 3, 12 + 7 * 3, 8, 6, 1, "f""\xa5""4", (int)SDL_SCANCODE_F4 },
-	{ 33 + 7 * 0 + 9 * 4, 12 + 7 * 3, 8, 6, 1, "f""\xa5""5", (int)SDL_SCANCODE_F5 },
+	{ 43 + 7 * 0, 12 + 7 * 3, 6, 6, 1, "f""\xa5""1", (int)SDL_SCANCODE_F1 },
+	{ 43 + 7 * 1, 12 + 7 * 3, 6, 6, 1, "f""\xa5""2", (int)SDL_SCANCODE_F2 },
+	{ 43 + 7 * 2, 12 + 7 * 3, 6, 6, 1, "f""\xa5""3", (int)SDL_SCANCODE_F3 },
+	{ 43 + 7 * 3, 12 + 7 * 3, 6, 6, 1, "f""\xa5""4", (int)SDL_SCANCODE_F4 },
+	{ 43 + 7 * 4, 12 + 7 * 3, 6, 6, 1, "f""\xa5""5", (int)SDL_SCANCODE_F5 },
 
-	{ 33 + 7 * 0 + 9 * 0, 12 + 7 * 4, 8, 6, 1, "f""\xa5""6", (int)SDL_SCANCODE_F6 },
-	{ 33 + 7 * 0 + 9 * 1, 12 + 7 * 4, 8, 6, 1, "f""\xa5""7", (int)SDL_SCANCODE_F7 },
-	{ 33 + 7 * 0 + 9 * 2, 12 + 7 * 4, 8, 6, 1, "f""\xa5""8", (int)SDL_SCANCODE_F8 },
-	{ 33 + 7 * 0 + 9 * 3, 12 + 7 * 4, 8, 6, 1, "f""\xa5""9", (int)SDL_SCANCODE_F9 },
-	{ 33 + 7 * 0 + 9 * 4, 12 + 7 * 4, 8, 6, 1, "f""\xa5""10", (int)SDL_SCANCODE_F10 },
+	{ 43 + 7 * 0, 12 + 7 * 4, 6, 6, 1, "f""\xa5""6", (int)SDL_SCANCODE_F6 },
+	{ 43 + 7 * 1, 12 + 7 * 4, 6, 6, 1, "f""\xa5""7", (int)SDL_SCANCODE_F7 },
+	{ 43 + 7 * 2, 12 + 7 * 4, 6, 6, 1, "f""\xa5""8", (int)SDL_SCANCODE_F8 },
+	{ 43 + 7 * 3, 12 + 7 * 4, 6, 6, 1, "f""\xa5""9", (int)SDL_SCANCODE_F9 },
+	{ 43 + 7 * 4, 12 + 7 * 4, 6, 6, 1, "f""\xa5""10", (int)SDL_SCANCODE_F10 },
 
 	{  2 + 7 * 0, 12 + 7 * 0, 6, 6, 1, "CLR", (int)SDL_SCANCODE_HOME },
 	{  2 + 7 * 1, 12 + 7 * 0, 6, 6, 1, "HELP", (int)SDL_SCANCODE_END },
@@ -2145,7 +2175,7 @@ const softkey_param Input::softkey_stickgame[8 + 1] = {
 	{ 69, 1, 8, 6, 1, "MENU", 0 },
 	{ 2, 1, 8, 6, 1, "NEXT", 1 },
 
-	{  0,  8, 44, 42, 1, "", SOFTKEY_ACTION_STICK },
+	{  0,  8, 40, 42, 1, "", SOFTKEY_ACTION_STICK },
 
 	{ 50, 10, 13, 7, 4, "ESC", (int)SDL_SCANCODE_ESCAPE },
 	{ 65, 10, 13, 7, 4, "RET", (int)SDL_SCANCODE_RETURN },

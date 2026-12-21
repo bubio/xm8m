@@ -175,8 +175,12 @@ public class XM8 extends SDLActivity {
                 if (getResources().getConfiguration().orientation
                         != Configuration.ORIENTATION_PORTRAIT) {
                     view.setPadding(0, 0, 0, 0);
+                    // The game still uses the full width, but the softkeys
+                    // placed at the window edges keep out of the safe areas.
+                    applyLandscapeSafeArea(insets);
                     return insets;
                 }
+                nativeSafeArea(0, 0);
 
                 if (Build.VERSION.SDK_INT >= 30) {
                     Insets safe = insets.getInsetsIgnoringVisibility(
@@ -213,6 +217,35 @@ public class XM8 extends SDLActivity {
             }
         });
         mLayout.requestApplyInsets();
+    }
+
+    private void applyLandscapeSafeArea(WindowInsets insets) {
+        int left = 0;
+        int right = 0;
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            Insets safe = insets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.displayCutout());
+            left = safe.left;
+            right = safe.right;
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            DisplayCutout cutout = insets.getDisplayCutout();
+            if (cutout != null) {
+                left = cutout.getSafeInsetLeft();
+                right = cutout.getSafeInsetRight();
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= 31) {
+            left = Math.max(left, Math.max(
+                    radiusOf(insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)),
+                    radiusOf(insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT))));
+            right = Math.max(right, Math.max(
+                    radiusOf(insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)),
+                    radiusOf(insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT))));
+        }
+
+        nativeSafeArea(left, right);
     }
 
     @RequiresApi(31)
@@ -312,6 +345,7 @@ public class XM8 extends SDLActivity {
     private native void nativeUri(String treeUri);
     private native void nativeSkipMain(int skip);
     private native void nativeDelete();
+    private static native void nativeSafeArea(int left, int right);
     private static native void nativeRaHttpComplete(long requestId, int result,
             int status, String contentType, byte[] body, String error);
     private static native void nativeRaLoginSubmitted(String username, String password);

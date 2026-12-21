@@ -77,10 +77,14 @@ public:
 										// convert point from window to softkey texture
 	bool ConvertSoftKeyFinger(float tx, float ty, int *x, int *y);
 										// convert finger point from window to softkey texture
-	bool ConvertSoftKeyFingerFree(float tx, float ty, int *x, int *y);
+	bool ConvertSoftKeyFingerFree(float tx, float ty, bool right, int *x, int *y);
 										// same as above, outside the softkey area allowed (virtual stick)
-	bool ConvertSoftKeyPointFree(int *x, int *y);
+	bool ConvertSoftKeyPointFree(bool right, int *x, int *y);
 										// point version of ConvertSoftKeyFingerFree()
+	void SetSoftKeyEdge(bool enable);
+										// allow drawing softkey halves at the window edges
+	void SetSoftKeySafeArea(int left, int right);
+										// keep the softkey halves out of the left / right safe areas
 
 	// main scheduler
 	void SetFrameRate(Uint32 rate);
@@ -93,6 +97,12 @@ public:
 										// set power down
 
 private:
+	bool IsSoftKeyEdge();
+										// softkey halves are drawn at the window edges
+	void GetSoftKeyEdgeRect(SDL_Rect *left, SDL_Rect *right);
+										// destination rects of the softkey halves
+	int RenderSoftKey();
+										// render softkey texture over the game
 	SDL_Texture *screenshot_notice = NULL;
 	Uint32 screenshot_notice_until = 0;
 	void DrawScreenshotNotice();
@@ -192,6 +202,12 @@ private:
 										// draw from line
 	bool softkey_ctrl;
 										// softkey control
+	bool softkey_edge;
+										// softkey halves may go to the window edges
+	int softkey_safe_left;
+										// left safe area for the softkey halves (window pixels)
+	int softkey_safe_right;
+										// right safe area for the softkey halves (window pixels)
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
 	bool ra_status_active;
 										// RA owns complete status line

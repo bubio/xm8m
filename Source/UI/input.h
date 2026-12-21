@@ -100,6 +100,8 @@ private:
 										// input common
 	SoftKey* GetCapture(int finger);
 										// get softkey which owns the finger
+	bool IsSplittable();
+										// no key spans the center line
 	Uint32 GetKeyShift();
 										// get shift bits
 	void SetKeyStatus();

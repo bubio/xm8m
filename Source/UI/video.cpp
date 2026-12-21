@@ -20,6 +20,9 @@
 #include "font.h"
 #include "diskmgr.h"
 #include "video.h"
+#ifdef __ANDROID__
+#include "xm8jni.h"
+#endif // __ANDROID__
 
 #include "xbrz.h"
 
@@ -88,6 +91,9 @@ Video::Video(App *a)
 	// parameter
 	horizontal = false;
 	portrait_split = false;
+	softkey_edge = false;
+	softkey_safe_left = 0;
+	softkey_safe_right = 0;
 	menu_mode = false;
 	window_width = 0;
 	window_height = 0;
@@ -746,6 +752,35 @@ bool Video::ConvertFinger(float tx, float ty, int *x, int *y)
 //
 bool Video::ConvertSoftKeyPoint(int *x, int *y)
 {
+	SDL_Rect left;
+	SDL_Rect right;
+
+	if (IsSoftKeyEdge() == true) {
+		GetSoftKeyEdgeRect(&left, &right);
+		if ((*y < draw_rect.y) || (*y >= (draw_rect.y + draw_rect.h))) {
+			// status line etc.
+			return ConvertPoint(x, y);
+		}
+		if ((*y < left.y) || (*y >= (left.y + left.h))) {
+			// above or below the (smaller) halves: no key is here
+			*x = -1;
+			*y = 0;
+			return true;
+		}
+		*y = ((*y - left.y) * SCREEN_HEIGHT) / left.h;
+		if ((*x >= left.x) && (*x < (left.x + left.w))) {
+			*x = ((*x - left.x) * (SCREEN_WIDTH / 2)) / left.w;
+		}
+		else if ((*x >= right.x) && (*x < (right.x + right.w))) {
+			*x = (SCREEN_WIDTH / 2) + ((*x - right.x) * (SCREEN_WIDTH / 2)) / right.w;
+		}
+		else {
+			// safe area or between the halves: on the softkey layer, but no key is here
+			*x = -1;
+		}
+		return true;
+	}
+
 	if (portrait_split == false) {
 		return ConvertPoint(x, y);
 	}
@@ -786,7 +821,7 @@ bool Video::ConvertSoftKeyFinger(float tx, float ty, int *x, int *y)
 // ConvertSoftKeyFingerFree()
 // convert finger point without the area check (virtual stick keeps tracking)
 //
-bool Video::ConvertSoftKeyFingerFree(float tx, float ty, int *x, int *y)
+bool Video::ConvertSoftKeyFingerFree(float tx, float ty, bool right, int *x, int *y)
 {
 	*x = 0;
 	*y = 0;
@@ -797,16 +832,27 @@ bool Video::ConvertSoftKeyFingerFree(float tx, float ty, int *x, int *y)
 
 	*x = (int)(tx * (float)window_width);
 	*y = (int)(ty * (float)window_height);
-	return ConvertSoftKeyPointFree(x, y);
+	return ConvertSoftKeyPointFree(right, x, y);
 }
 
 //
 // ConvertSoftKeyPointFree()
 // convert point without the area check (virtual stick keeps tracking)
 //
-bool Video::ConvertSoftKeyPointFree(int *x, int *y)
+bool Video::ConvertSoftKeyPointFree(bool right, int *x, int *y)
 {
 	SDL_Rect *rect;
+	SDL_Rect half[2];
+
+	// edge layout: map by the half which owns the key (right or left)
+	if (IsSoftKeyEdge() == true) {
+		GetSoftKeyEdgeRect(&half[0], &half[1]);
+		rect = &half[(right == true) ? 1 : 0];
+		*x = ((right == true) ? (SCREEN_WIDTH / 2) : 0) +
+			((*x - rect->x) * (SCREEN_WIDTH / 2)) / rect->w;
+		*y = ((*y - rect->y) * SCREEN_HEIGHT) / rect->h;
+		return true;
+	}
 
 	rect = (portrait_split == true) ? &softkey_rect : &draw_rect;
 	if ((rect->w <= 0) || (rect->h <= 0)) {
@@ -821,6 +867,102 @@ bool Video::ConvertSoftKeyPointFree(int *x, int *y)
 }
 
 //
+// SetSoftKeyEdge()
+// allow drawing softkey halves at the window edges
+// (only for a layout which has no key across the center)
+//
+void Video::SetSoftKeyEdge(bool enable)
+{
+	if (softkey_edge != enable) {
+		softkey_edge = enable;
+		DrawCtrl();
+	}
+}
+
+//
+// SetSoftKeySafeArea()
+// keep the softkey halves out of the left / right safe areas
+//
+void Video::SetSoftKeySafeArea(int left, int right)
+{
+	left = SDL_max(left, 0);
+	right = SDL_max(right, 0);
+	if ((softkey_safe_left != left) || (softkey_safe_right != right)) {
+		softkey_safe_left = left;
+		softkey_safe_right = right;
+		DrawCtrl();
+	}
+}
+
+//
+// IsSoftKeyEdge()
+// softkey halves are drawn at the window edges
+// (landscape overlay with side margins only)
+//
+bool Video::IsSoftKeyEdge()
+{
+	return (softkey_edge == true) && (portrait_split == false) &&
+		(horizontal == true) && (draw_rect.w >= 2) && (draw_rect.h > 0) &&
+		(draw_rect.w < window_width);
+}
+
+//
+// GetSoftKeyEdgeRect()
+// destination rects of the softkey halves
+//
+void Video::GetSoftKeyEdgeRect(SDL_Rect *left, SDL_Rect *right)
+{
+	int half;
+	int room;
+
+	// the game's scale, smaller only when both halves do not fit in the safe area
+	half = draw_rect.w / 2;
+	room = (window_width - softkey_safe_left - softkey_safe_right) / 2;
+	left->w = SDL_max(SDL_min(half, room), 1);
+	left->h = SDL_max((draw_rect.h * left->w) / SDL_max(half, 1), 1);
+	left->x = softkey_safe_left;
+	left->y = draw_rect.y + ((draw_rect.h - left->h) / 2);
+	*right = *left;
+	right->x = window_width - softkey_safe_right - right->w;
+}
+
+//
+// RenderSoftKey()
+// render softkey texture over the game
+//
+int Video::RenderSoftKey()
+{
+	SDL_Rect src;
+	SDL_Rect left;
+	SDL_Rect right;
+	int width;
+	int height;
+	int ret;
+
+	if (IsSoftKeyEdge() == false) {
+		return SDL_RenderCopy(renderer, softkey_texture, NULL, &draw_rect);
+	}
+
+	// the texture is scaled up when image interpolation is on
+	ret = SDL_QueryTexture(softkey_texture, NULL, NULL, &width, &height);
+	if (ret != 0) {
+		return ret;
+	}
+
+	GetSoftKeyEdgeRect(&left, &right);
+	src.x = 0;
+	src.y = 0;
+	src.w = width / 2;
+	src.h = height;
+	ret = SDL_RenderCopy(renderer, softkey_texture, &src, &left);
+	if (ret == 0) {
+		src.x = width / 2;
+		ret = SDL_RenderCopy(renderer, softkey_texture, &src, &right);
+	}
+	return ret;
+}
+
+//
 // Draw()
 // rendering
 //
@@ -831,6 +973,14 @@ void Video::Draw()
 	Uint8 step;
 	Uint32 alpha;
 	bool status;
+#ifdef __ANDROID__
+	int safe_left;
+	int safe_right;
+
+	// landscape safe area from WindowInsets (Java thread)
+	Android_GetSafeArea(&safe_left, &safe_right);
+	SetSoftKeySafeArea(safe_left, safe_right);
+#endif // __ANDROID__
 
 	// Force both drawing and erasure of the transient screenshot notice.
 	if (screenshot_notice != NULL) {
@@ -951,7 +1101,7 @@ void Video::Draw()
 	else if (softkey_mode == true) {
 		// softkey = enable
 		if (ret == 0) {
-			ret = SDL_RenderCopy(renderer, softkey_texture, NULL, &draw_rect);
+			ret = RenderSoftKey();
 		}
 	}
 	else {
@@ -959,7 +1109,7 @@ void Video::Draw()
 		if ((ret == 0) && (softkey_mod > 0)) {
 			// draw softkey with mod
 			SDL_SetTextureAlphaMod(softkey_texture, softkey_mod);
-			ret = SDL_RenderCopy(renderer, softkey_texture, NULL, &draw_rect);
+			ret = RenderSoftKey();
 
 			// get step
 			step = setting->GetSoftKeyAlpha() / SOFTKEY_STEP;

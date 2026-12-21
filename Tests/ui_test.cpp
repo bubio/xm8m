@@ -206,6 +206,50 @@ int main(int, char**)
 		h.Layout(1400, 800, false);
 		h.Point(60, 0, 0, 0); h.Point(700, 400, 320, 200);
 		h.Outside(59, 200); h.Outside(1340, 200);
+		{
+			// Android landscape: softkey halves at the window edges, game unchanged.
+			Video& v = h.Display();
+			int x = 10, y = 400;
+			v.SetSoftKeyEdge(true);
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 5 && y == 200, "edge softkey left half");
+			x = 1399; y = 799;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 639 && y == 399, "edge softkey right half");
+			x = 700; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == -1, "between the halves hits no key");
+			x = 900; y = 400;
+			Require(v.ConvertSoftKeyPointFree(false, &x, &y) && x == 450, "stick keeps the left half mapping");
+			x = 700; y = 400;
+			Require(v.ConvertSoftKeyPointFree(true, &x, &y) && x == 290, "right key keeps the right half mapping");
+			h.Point(700, 400, 320, 200);
+			// Safe areas: the halves move inward and the insets hit no key.
+			v.SetSoftKeySafeArea(50, 30);
+			x = 50; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 0 && y == 200, "left half starts after the left safe area");
+			x = 49; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == -1, "left safe area hits no key");
+			x = 1369; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 639, "right half ends before the right safe area");
+			x = 1370; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == -1, "right safe area hits no key");
+			// Large safe areas shrink both halves, keeping their shape.
+			v.SetSoftKeySafeArea(200, 200);
+			x = 200; y = 87;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 0 && y == 0, "shrunken half keeps its origin");
+			x = 300; y = 50;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == -1, "above a shrunken half hits no key");
+			x = 699; y = 711;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 319 && y == 399, "shrunken half keeps its scale");
+			v.SetSoftKeySafeArea(0, 0);
+			v.SetSoftKeyEdge(false);
+			x = 60; y = 0;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 0 && y == 0, "edge off restores overlay mapping");
+			h.Layout(1280, 800, false);
+			v.SetSoftKeyEdge(true);
+			x = 640; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 320 && y == 200, "no side margin keeps overlay mapping");
+			v.SetSoftKeyEdge(false);
+			h.Layout(1400, 800, false);
+		}
 		h.Layout(1280, 1000, false);
 		h.Point(640, 500, 320, 200); h.Outside(640, 99); h.Outside(640, 900);
 		h.Layout(640, 418, true);

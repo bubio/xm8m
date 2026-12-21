@@ -38,6 +38,12 @@ int Android_TakeIntent(char *buffer, size_t buffer_size);
 int Android_GetSdkVersion(void);
 
 //
+// Android_GetSafeArea()
+// get landscape safe area (left / right insets in window pixels)
+//
+void Android_GetSafeArea(int *left, int *right);
+
+//
 // Android_ChkSkipMain()
 // check skip flag (main app)
 //
