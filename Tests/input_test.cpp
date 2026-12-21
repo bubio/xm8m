@@ -274,7 +274,8 @@ int main()
 			{50, 33, 13, 12, 4, "Z", SDL_SCANCODE_Z},
 			{0, 0, 0, 0, 1, "", -1}};
 		h.input.AddList(layout);
-		SoftStick *stick = dynamic_cast<SoftStick*>(InputTestAccess::FirstSoftKey(h.input));
+		// The first entry is the stick; Android test builds have no RTTI.
+		SoftStick *stick = static_cast<SoftStick*>(InputTestAccess::FirstSoftKey(h.input));
 		Require(stick != nullptr, "stick action creates a virtual stick");
 		auto held = [&](SDL_Scancode code) { return h.Down(InputTestAccess::VmCode(h.input, code)); };
 		// Age the softkey make time (32 ms minimum) so a release applies at once.
