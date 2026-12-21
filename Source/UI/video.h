@@ -77,6 +77,10 @@ public:
 										// convert point from window to softkey texture
 	bool ConvertSoftKeyFinger(float tx, float ty, int *x, int *y);
 										// convert finger point from window to softkey texture
+	bool ConvertSoftKeyFingerFree(float tx, float ty, int *x, int *y);
+										// same as above, outside the softkey area allowed (virtual stick)
+	bool ConvertSoftKeyPointFree(int *x, int *y);
+										// point version of ConvertSoftKeyFingerFree()
 
 	// main scheduler
 	void SetFrameRate(Uint32 rate);

@@ -24,6 +24,8 @@
 										// BOOT MODE (V2)
 #define SETTING_N_MODE			3
 										// BOOT MODE (N)
+#define SETTING_SOFTKEY_TYPE_MAX	12
+										// softkey type (0-12, 12:virtual stick)
 #define DIP_MEM_WAIT			0x00000001
 										// memory wait (on)
 #define DIP_CLOCK_8MHZH			0x00000002

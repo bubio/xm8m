@@ -442,6 +442,8 @@
 										// softkey type 10
 #define MENU_SOFTKEY_11                 1311
 										// softkey type 11
+#define MENU_SOFTKEY_12                 1312
+										// softkey type 12 (virtual stick)
 #define MENU_SOFTKEY_MAX                1399
 										// maximum
 

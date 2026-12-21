@@ -59,6 +59,8 @@ void Video::SetSoftKey(bool, bool) {}
 void Video::UpdateSoftKey() {}
 bool Video::ConvertSoftKeyPoint(int*, int*) { return true; }
 bool Video::ConvertSoftKeyFinger(float, float, int*, int*) { return false; }
+bool Video::ConvertSoftKeyFingerFree(float, float, int*, int*) { return false; }
+bool Video::ConvertSoftKeyPointFree(int*, int*) { return true; }
 Font::Font(App*) {}
 Font::~Font() {}
 void Font::DrawSoftKeyRect(Uint32*, SDL_Rect*, Uint32, Uint32) {}
@@ -82,6 +84,13 @@ public:
 	static SoftKey* FirstSoftKey(Input& input) { return input.key_list; }
 	static void JoyDown(Input& input, int button) { input.OnJoyKeyDown(button); }
 	static void JoyUp(Input& input, int button) { input.OnJoyKeyUp(button); }
+	static unsigned VmCode(Input& input, SDL_Scancode code) { return input.key_table[code]; }
+	static void Touch(Input& input, int x, int y, bool button, int finger)
+	{
+		// Skip the 400 ms guard after leaving the menu.
+		input.menu_delay = SDL_GetTicks() - 1000U;
+		input.OnInputCommon(x, y, button, finger);
+	}
 };
 
 namespace {
@@ -254,6 +263,77 @@ int main()
 		Require(h.Down(0x41) && key->IsPress(), "softkey press reaches input");
 		h.input.LostFocus();
 		Require(!key->IsPress(), "softkey leaves pressed state on focus loss");
+		h.Empty();
+	}
+	{
+		// Floating virtual stick: the touched point becomes the center.
+		Harness h;
+		h.input.DelList();
+		const softkey_param layout[] = {
+			{0, 8, 44, 42, 1, "", SOFTKEY_ACTION_STICK},
+			{50, 33, 13, 12, 4, "Z", SDL_SCANCODE_Z},
+			{0, 0, 0, 0, 1, "", -1}};
+		h.input.AddList(layout);
+		// The first entry is the stick; Android test builds have no RTTI.
+		SoftStick *stick = static_cast<SoftStick*>(InputTestAccess::FirstSoftKey(h.input));
+		Require(stick != nullptr, "stick action creates a virtual stick");
+		auto held = [&](SDL_Scancode code) { return h.Down(InputTestAccess::VmCode(h.input, code)); };
+		// Age the softkey make time (32 ms minimum) so a release applies at once.
+		auto touch = [&](int x, int y, bool button, int finger) {
+			for (auto code : {SDL_SCANCODE_KP_8, SDL_SCANCODE_KP_2, SDL_SCANCODE_KP_4,
+					SDL_SCANCODE_KP_6, SDL_SCANCODE_Z}) InputTestAccess::Expire(h.input, code);
+			InputTestAccess::Touch(h.input, x, y, button, finger);
+		};
+		auto dirs = [&](bool u, bool d, bool l, bool r) {
+			return held(SDL_SCANCODE_KP_8) == u && held(SDL_SCANCODE_KP_2) == d &&
+				held(SDL_SCANCODE_KP_4) == l && held(SDL_SCANCODE_KP_6) == r;
+		};
+		touch(600, 100, true, 3);
+		Require(!stick->IsPress(), "touch outside the stick area does not start it");
+		touch(600, 100, false, 3);
+		touch(150, 250, true, 3);
+		Require(stick->IsPress() && dirs(false, false, false, false), "touch starts stick without direction");
+		touch(155, 245, true, 3);
+		Require(dirs(false, false, false, false), "small move stays in the dead zone");
+		touch(150, 210, true, 3);
+		Require(dirs(true, false, false, false), "drag up makes ten key 8");
+		touch(180, 220, true, 3);
+		Require(dirs(true, false, false, true), "diagonal makes ten keys 8 and 6");
+		touch(120, 250, true, 3);
+		Require(dirs(false, false, true, false), "drag left makes ten key 4 only");
+		touch(150, 290, true, 3);
+		Require(dirs(false, true, false, false), "drag down makes ten key 2");
+		// The stick finger slides over Z: it stays with the stick.
+		touch(450, 300, true, 3);
+		Require(!held(SDL_SCANCODE_Z) && dirs(false, false, false, true), "stick finger never presses Z");
+		// The center follows a long drag, so reversing responds at once.
+		touch(370, 300, true, 3);
+		Require(dirs(false, false, true, false), "reverse after a long drag turns left");
+		// Another finger presses Z while the stick is held.
+		touch(450, 300, true, 4);
+		Require(held(SDL_SCANCODE_Z) && stick->IsPress(), "second finger presses Z with the stick held");
+		touch(450, 300, false, 4);
+		Require(!held(SDL_SCANCODE_Z) && stick->IsPress(), "Z release keeps the stick");
+		touch(370, 300, false, 3);
+		Require(!stick->IsPress() && dirs(false, false, false, false), "release clears the stick");
+		h.Empty();
+		// Leaving the panel and losing focus both release the stick.
+		touch(100, 100, true, 5);
+		touch(100, 60, true, 5);
+		InputTestAccess::Expire(h.input, SDL_SCANCODE_KP_8);
+		h.input.OnInputMove(nullptr, 5);
+		Require(!stick->IsPress() && dirs(false, false, false, false), "finger leaving the panel releases");
+		touch(100, 100, true, 6);
+		touch(140, 100, true, 6);
+		h.input.LostFocus();
+		Require(!stick->IsPress(), "focus loss releases the stick");
+		h.Empty();
+		// Rebuilding the list releases a held stick even at the list head.
+		touch(100, 100, true, 7);
+		touch(100, 60, true, 7);
+		Require(held(SDL_SCANCODE_KP_8), "stick held before rebuild");
+		InputTestAccess::Expire(h.input, SDL_SCANCODE_KP_8);
+		h.input.DelList();
 		h.Empty();
 	}
 	{

@@ -475,7 +475,7 @@ bool Setting::LoadSettingData(FILEIO *fio)
 			return false;
 		}
 		for (loop = 0; loop < SDL_arraysize(softkey_set); ++loop) {
-			if (softkey_set[loop] < 0 || softkey_set[loop] > 10) return false;
+			if (softkey_set[loop] < 0 || softkey_set[loop] > SETTING_SOFTKEY_TYPE_MAX) return false;
 		}
 		return true;
 	}

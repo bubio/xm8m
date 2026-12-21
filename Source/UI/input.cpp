@@ -203,7 +203,12 @@ void Input::AddList(const softkey_param *param)
 	// loop
 	while (param->action >= 0) {
 		// create new key
-		key = new SoftKey(app);
+		if (param->action == SOFTKEY_ACTION_STICK) {
+			key = new SoftStick(app);
+		}
+		else {
+			key = new SoftKey(app);
+		}
 		if (key->Init(param) == true) {
 			if (key_list == NULL) {
 				key_list = key;
@@ -246,7 +251,8 @@ void Input::DelList()
 			delete key;
 		}
 
-		// delete key_list
+		// delete key_list (release keys held by the head too)
+		key_list->Del();
 		delete key_list;
 		key_list = NULL;
 	}
@@ -495,6 +501,10 @@ void Input::ChangeList(bool next, bool prev)
 
 	case 10:
 		AddList(softkey_tenright);
+		break;
+
+	case 12:
+		AddList(softkey_stickgame);
 		break;
 
 	default:
@@ -909,6 +919,16 @@ void Input::OnMouseMotion(SDL_Event *e)
 		return;
 	}
 
+	// the virtual stick follows a mouse drag, even outside the softkey area
+	if (GetCapture(-1) != NULL) {
+		x = e->motion.x;
+		y = e->motion.y;
+		if (video->ConvertSoftKeyPointFree(&x, &y) == true) {
+			OnInputCommon(x, y, (e->motion.state & SDL_BUTTON_LMASK) != 0, -1);
+		}
+		return;
+	}
+
 	// show softkey when mouse move
 	if (setting->IsShowSoftKeyMouseMove() == false) {
 		return;
@@ -1001,6 +1021,8 @@ void Input::OnMouseButtonUp(SDL_Event *e)
 	x = e->button.x;
 	y = e->button.y;
 	if (video->ConvertSoftKeyPoint(&x, &y) == false) {
+		// release the virtual stick held by the mouse
+		OnInputMove(NULL, -1);
 		return;
 	}
 
@@ -1164,6 +1186,12 @@ void Input::OnFingerMotion(SDL_Event *e)
 	x = 0;
 	y = 0;
 	if (video->ConvertSoftKeyFinger(e->tfinger.x, e->tfinger.y, &x, &y) == false) {
+		// the virtual stick keeps tracking outside the softkey area
+		if ((GetCapture((int)e->tfinger.fingerId) != NULL) &&
+			(video->ConvertSoftKeyFingerFree(e->tfinger.x, e->tfinger.y, &x, &y) == true)) {
+			OnInputCommon(x, y, true, (int)e->tfinger.fingerId);
+			return;
+		}
 		OnInputMove(NULL, (int)e->tfinger.fingerId);
 		return;
 	}
@@ -1204,6 +1232,13 @@ void Input::OnInputCommon(int x, int y, bool button, int touch)
 	// update tick
 	key_tick = SDL_GetTicks();
 
+	// a finger owned by the virtual stick does not press other keys
+	list = GetCapture(touch);
+	if (list != NULL) {
+		list->OnInput(x, y, button, touch);
+		return;
+	}
+
 	// initialize
 	list = key_list;
 
@@ -1214,6 +1249,25 @@ void Input::OnInputCommon(int x, int y, bool button, int touch)
 		// next
 		list = list->GetNext();
 	}
+}
+
+//
+// GetCapture()
+// get softkey which owns the finger (virtual stick)
+//
+SoftKey* Input::GetCapture(int finger)
+{
+	SoftKey *list;
+
+	list = key_list;
+	while (list != NULL) {
+		if (list->IsCapture(finger) == true) {
+			return list;
+		}
+		list = list->GetNext();
+	}
+
+	return NULL;
 }
 
 //
@@ -2080,6 +2134,24 @@ const softkey_param Input::softkey_tenright[22 + 1] = {
 	{ 50 + 7 * 1, 12 + 7 * 4, 6, 6, 4, ",", (int)SDL_SCANCODE_KP_COMMA },
 	{ 50 + 7 * 2, 12 + 7 * 4, 6, 6, 4, ".", (int)SDL_SCANCODE_KP_PERIOD },
 	{ 50 + 7 * 3, 12 + 7 * 4, 6, 6, 1, "ENT", (int)SDL_SCANCODE_KP_ENTER },
+
+	{ 0, 0, 0, 0, 1, "", -1 }
+};
+
+//
+// software keyboard (virtual stick + game buttons)
+//
+const softkey_param Input::softkey_stickgame[8 + 1] = {
+	{ 69, 1, 8, 6, 1, "MENU", 0 },
+	{ 2, 1, 8, 6, 1, "NEXT", 1 },
+
+	{  0,  8, 44, 42, 1, "", SOFTKEY_ACTION_STICK },
+
+	{ 50, 10, 13, 7, 4, "ESC", (int)SDL_SCANCODE_ESCAPE },
+	{ 65, 10, 13, 7, 4, "RET", (int)SDL_SCANCODE_RETURN },
+	{ 50, 20, 13, 11, 4, "Z", (int)SDL_SCANCODE_Z },
+	{ 65, 20, 13, 11, 4, "X", (int)SDL_SCANCODE_X },
+	{ 50, 34, 28, 11, 4, "SPACE", (int)SDL_SCANCODE_SPACE },
 
 	{ 0, 0, 0, 0, 1, "", -1 }
 };

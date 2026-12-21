@@ -98,6 +98,8 @@ public:
 private:
 	void OnInputCommon(int x, int y, bool button, int finger);
 										// input common
+	SoftKey* GetCapture(int finger);
+										// get softkey which owns the finger
 	Uint32 GetKeyShift();
 										// get shift bits
 	void SetKeyStatus();
@@ -179,6 +181,8 @@ private:
 										// softkey (ten key left);
 	static const softkey_param softkey_none[2 + 1];
 										// softkey (none);
+	static const softkey_param softkey_stickgame[8 + 1];
+										// softkey (virtual stick + game buttons)
 };
 
 #endif // INPUT_H
