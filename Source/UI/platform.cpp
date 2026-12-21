@@ -799,7 +799,7 @@ void Platform::MsgBox(SDL_Window *window, const char *string)
 	}
 #endif // _WIN32
 
-#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(__APPLE__) || defined(__linux__)
 	SDL_MessageBoxData data;
 	SDL_MessageBoxButtonData button;
 	int retid;
@@ -821,7 +821,7 @@ void Platform::MsgBox(SDL_Window *window, const char *string)
 
 	// show modal message box
 	SDL_ShowMessageBox(&data, &retid);
-#endif // __APPLE__ || (__linux__ && !__ANDROID__)
+#endif // __APPLE__ || __linux__ (Android included)
 }
 
 //
