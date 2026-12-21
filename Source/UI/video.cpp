@@ -783,6 +783,44 @@ bool Video::ConvertSoftKeyFinger(float tx, float ty, int *x, int *y)
 }
 
 //
+// ConvertSoftKeyFingerFree()
+// convert finger point without the area check (virtual stick keeps tracking)
+//
+bool Video::ConvertSoftKeyFingerFree(float tx, float ty, int *x, int *y)
+{
+	*x = 0;
+	*y = 0;
+	// reject NaN and far values before float-to-int conversion
+	if (!(tx >= -1.0f && tx <= 2.0f && ty >= -1.0f && ty <= 2.0f)) {
+		return false;
+	}
+
+	*x = (int)(tx * (float)window_width);
+	*y = (int)(ty * (float)window_height);
+	return ConvertSoftKeyPointFree(x, y);
+}
+
+//
+// ConvertSoftKeyPointFree()
+// convert point without the area check (virtual stick keeps tracking)
+//
+bool Video::ConvertSoftKeyPointFree(int *x, int *y)
+{
+	SDL_Rect *rect;
+
+	rect = (portrait_split == true) ? &softkey_rect : &draw_rect;
+	if ((rect->w <= 0) || (rect->h <= 0)) {
+		*x = 0;
+		*y = 0;
+		return false;
+	}
+
+	*x = ((*x - rect->x) * SCREEN_WIDTH) / rect->w;
+	*y = ((*y - rect->y) * SCREEN_HEIGHT) / rect->h;
+	return true;
+}
+
+//
 // Draw()
 // rendering
 //

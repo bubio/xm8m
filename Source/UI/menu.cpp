@@ -1453,6 +1453,9 @@ void Menu::EnterSoftKey()
 	list->AddButton("(L)Ten      (R)Function", MENU_SOFTKEY_8);
 	list->AddButton("(L)Ten", MENU_SOFTKEY_9);
 	list->AddButton("            (R)Ten", MENU_SOFTKEY_10);
+#ifdef __ANDROID__
+	list->AddButton("(L)Stick    (R)Game", MENU_SOFTKEY_12);
+#endif // __ANDROID__
 	list->AddButton("(None)", MENU_SOFTKEY_11);
 
 	// set focus

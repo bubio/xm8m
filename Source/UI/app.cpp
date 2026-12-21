@@ -5303,6 +5303,10 @@ void App::Poll(SDL_Event *e)
 	case SDL_FINGERUP:
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
 		if (HandleRaOverlayFinger(e)) {
+			// the virtual stick may hold keys with this finger
+			if (app_menu == false) {
+				input->OnInputMove(NULL, (int)e->tfinger.fingerId);
+			}
 			break;
 		}
 #endif
