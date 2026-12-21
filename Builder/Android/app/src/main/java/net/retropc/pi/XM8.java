@@ -409,6 +409,10 @@ public class XM8 extends SDLActivity {
         nativeBuildVer(Build.VERSION.SDK_INT);
         mAbsPath = getAppFilesDirectory().getAbsolutePath();
         nativeAbsDir(mAbsPath);
+        // The skip flag lives in the native library, which outlives this
+        // activity. Clear the previous launch's result: it is set again when
+        // the window gets focus and the ROMs are checked.
+        nativeSkipMain(0);
 
         // process intent
         if (Intent.ACTION_VIEW.equals(getIntent().getAction())) {
