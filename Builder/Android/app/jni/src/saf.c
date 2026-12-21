@@ -142,6 +142,32 @@ static JNIEnv* JNI_GetEnvironment(void)
 	return env;
 }
 
+// landscape safe area (left / right insets in window pixels)
+static SDL_atomic_t safe_area_left;
+static SDL_atomic_t safe_area_right;
+
+//
+// nativeSafeArea()
+// set landscape safe area from WindowInsets
+//
+JNIEXPORT void JNICALL Java_net_retropc_pi_XM8_nativeSafeArea(JNIEnv *env, jclass jcls, jint left, jint right)
+{
+	(void)env;
+	(void)jcls;
+	SDL_AtomicSet(&safe_area_left, (left > 0) ? (int)left : 0);
+	SDL_AtomicSet(&safe_area_right, (right > 0) ? (int)right : 0);
+}
+
+//
+// Android_GetSafeArea()
+// get landscape safe area
+//
+void Android_GetSafeArea(int *left, int *right)
+{
+	*left = SDL_AtomicGet(&safe_area_left);
+	*right = SDL_AtomicGet(&safe_area_right);
+}
+
 // nativeBuildVer()
 // set Build.VERSION.SDK_INT
 //

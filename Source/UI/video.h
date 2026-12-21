@@ -83,6 +83,8 @@ public:
 										// point version of ConvertSoftKeyFingerFree()
 	void SetSoftKeyEdge(bool enable);
 										// allow drawing softkey halves at the window edges
+	void SetSoftKeySafeArea(int left, int right);
+										// keep the softkey halves out of the left / right safe areas
 
 	// main scheduler
 	void SetFrameRate(Uint32 rate);
@@ -202,6 +204,10 @@ private:
 										// softkey control
 	bool softkey_edge;
 										// softkey halves may go to the window edges
+	int softkey_safe_left;
+										// left safe area for the softkey halves (window pixels)
+	int softkey_safe_right;
+										// right safe area for the softkey halves (window pixels)
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
 	bool ra_status_active;
 										// RA owns complete status line

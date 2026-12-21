@@ -221,6 +221,25 @@ int main(int, char**)
 			x = 700; y = 400;
 			Require(v.ConvertSoftKeyPointFree(true, &x, &y) && x == 290, "right key keeps the right half mapping");
 			h.Point(700, 400, 320, 200);
+			// Safe areas: the halves move inward and the insets hit no key.
+			v.SetSoftKeySafeArea(50, 30);
+			x = 50; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 0 && y == 200, "left half starts after the left safe area");
+			x = 49; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == -1, "left safe area hits no key");
+			x = 1369; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 639, "right half ends before the right safe area");
+			x = 1370; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == -1, "right safe area hits no key");
+			// Large safe areas shrink both halves, keeping their shape.
+			v.SetSoftKeySafeArea(200, 200);
+			x = 200; y = 87;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 0 && y == 0, "shrunken half keeps its origin");
+			x = 300; y = 50;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == -1, "above a shrunken half hits no key");
+			x = 699; y = 711;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 319 && y == 399, "shrunken half keeps its scale");
+			v.SetSoftKeySafeArea(0, 0);
 			v.SetSoftKeyEdge(false);
 			x = 60; y = 0;
 			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 0 && y == 0, "edge off restores overlay mapping");

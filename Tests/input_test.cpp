@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <string>
 #include <vector>
 #define SDL_MAIN_HANDLED
 #include "os.h"
@@ -85,6 +86,7 @@ public:
 	static SoftKey* FirstSoftKey(Input& input) { return input.key_list; }
 	static void JoyDown(Input& input, int button) { input.OnJoyKeyDown(button); }
 	static void JoyUp(Input& input, int button) { input.OnJoyKeyUp(button); }
+	static bool Splittable(Input& input) { return input.IsSplittable(); }
 	static unsigned VmCode(Input& input, SDL_Scancode code) { return input.key_table[code]; }
 	static void Touch(Input& input, int x, int y, bool button, int finger)
 	{
@@ -336,6 +338,16 @@ int main()
 		InputTestAccess::Expire(h.input, SDL_SCANCODE_KP_8);
 		h.input.DelList();
 		h.Empty();
+	}
+	{
+		// Android landscape splits every layout but the full keyboard to the edges.
+		Harness h;
+		for (int type = 0; type <= SETTING_SOFTKEY_TYPE_MAX; ++type) {
+			h.setting.SetSoftKeySet(0, type);
+			h.input.ChangeList(false, false);
+			Require(InputTestAccess::Splittable(h.input) == (type != 0),
+				("layout split to the edges: type " + std::to_string(type)).c_str());
+		}
 	}
 	{
 		Harness h;

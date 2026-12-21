@@ -20,6 +20,9 @@
 #include "font.h"
 #include "diskmgr.h"
 #include "video.h"
+#ifdef __ANDROID__
+#include "xm8jni.h"
+#endif // __ANDROID__
 
 #include "xbrz.h"
 
@@ -89,6 +92,8 @@ Video::Video(App *a)
 	horizontal = false;
 	portrait_split = false;
 	softkey_edge = false;
+	softkey_safe_left = 0;
+	softkey_safe_right = 0;
 	menu_mode = false;
 	window_width = 0;
 	window_height = 0;
@@ -752,19 +757,25 @@ bool Video::ConvertSoftKeyPoint(int *x, int *y)
 
 	if (IsSoftKeyEdge() == true) {
 		GetSoftKeyEdgeRect(&left, &right);
-		if ((*y < left.y) || (*y >= (left.y + left.h))) {
+		if ((*y < draw_rect.y) || (*y >= (draw_rect.y + draw_rect.h))) {
 			// status line etc.
 			return ConvertPoint(x, y);
 		}
+		if ((*y < left.y) || (*y >= (left.y + left.h))) {
+			// above or below the (smaller) halves: no key is here
+			*x = -1;
+			*y = 0;
+			return true;
+		}
 		*y = ((*y - left.y) * SCREEN_HEIGHT) / left.h;
-		if (*x < (left.x + left.w)) {
+		if ((*x >= left.x) && (*x < (left.x + left.w))) {
 			*x = ((*x - left.x) * (SCREEN_WIDTH / 2)) / left.w;
 		}
-		else if (*x >= right.x) {
+		else if ((*x >= right.x) && (*x < (right.x + right.w))) {
 			*x = (SCREEN_WIDTH / 2) + ((*x - right.x) * (SCREEN_WIDTH / 2)) / right.w;
 		}
 		else {
-			// between the halves: on the softkey layer, but no key is here
+			// safe area or between the halves: on the softkey layer, but no key is here
 			*x = -1;
 		}
 		return true;
@@ -869,6 +880,21 @@ void Video::SetSoftKeyEdge(bool enable)
 }
 
 //
+// SetSoftKeySafeArea()
+// keep the softkey halves out of the left / right safe areas
+//
+void Video::SetSoftKeySafeArea(int left, int right)
+{
+	left = SDL_max(left, 0);
+	right = SDL_max(right, 0);
+	if ((softkey_safe_left != left) || (softkey_safe_right != right)) {
+		softkey_safe_left = left;
+		softkey_safe_right = right;
+		DrawCtrl();
+	}
+}
+
+//
 // IsSoftKeyEdge()
 // softkey halves are drawn at the window edges
 // (landscape overlay with side margins only)
@@ -886,12 +912,18 @@ bool Video::IsSoftKeyEdge()
 //
 void Video::GetSoftKeyEdgeRect(SDL_Rect *left, SDL_Rect *right)
 {
-	left->w = draw_rect.w / 2;
-	left->h = draw_rect.h;
-	left->x = 0;
-	left->y = draw_rect.y;
+	int half;
+	int room;
+
+	// the game's scale, smaller only when both halves do not fit in the safe area
+	half = draw_rect.w / 2;
+	room = (window_width - softkey_safe_left - softkey_safe_right) / 2;
+	left->w = SDL_max(SDL_min(half, room), 1);
+	left->h = SDL_max((draw_rect.h * left->w) / SDL_max(half, 1), 1);
+	left->x = softkey_safe_left;
+	left->y = draw_rect.y + ((draw_rect.h - left->h) / 2);
 	*right = *left;
-	right->x = window_width - right->w;
+	right->x = window_width - softkey_safe_right - right->w;
 }
 
 //
@@ -933,6 +965,14 @@ void Video::Draw()
 	Uint8 step;
 	Uint32 alpha;
 	bool status;
+#ifdef __ANDROID__
+	int safe_left;
+	int safe_right;
+
+	// landscape safe area from WindowInsets (Java thread)
+	Android_GetSafeArea(&safe_left, &safe_right);
+	SetSoftKeySafeArea(safe_left, safe_right);
+#endif // __ANDROID__
 
 	// Force both drawing and erasure of the transient screenshot notice.
 	if (screenshot_notice != NULL) {
