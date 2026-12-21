@@ -95,6 +95,10 @@ dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation 'androidx.core:core:1.13.1'
     implementation 'androidx.documentfile:documentfile:1.0.1'
+    // Foldable hinge (tabletop layout). 1.5 requires API 23; 1.4 requires
+    // API 21 and is loaded only there (see tools:overrideLibrary).
+    implementation 'androidx.window:window:1.4.0'
+    implementation 'androidx.window:window-java:1.4.0'
     testImplementation 'junit:junit:4.13.2'
 }
 

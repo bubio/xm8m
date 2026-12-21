@@ -94,6 +94,8 @@ Video::Video(App *a)
 	softkey_edge = false;
 	softkey_safe_left = 0;
 	softkey_safe_right = 0;
+	fold_top = -1;
+	fold_bottom = -1;
 	menu_mode = false;
 	window_width = 0;
 	window_height = 0;
@@ -370,6 +372,7 @@ void Video::SetWindowSize(int width, int height)
 	int v_height;
 	int draw_height;
 	int game_height;
+	int panel_top;
 	int panel_height;
 	int panel_width;
 
@@ -411,17 +414,27 @@ void Video::SetWindowSize(int width, int height)
 	SDL_zero(softkey_rect);
 	SDL_zero(menu_rect);
 	game_height = 0;
+	panel_top = 0;
+	if ((fold_top >= height / 4) && (fold_bottom >= fold_top) &&
+		(height - fold_bottom >= height / 4) && (width > 0)) {
+		// Foldable tabletop posture: the game on the upper screen and the
+		// panel on the lower screen, both kept off the hinge.
+		portrait_split = true;
+		game_height = fold_top;
+		panel_top = fold_bottom;
+	}
 #ifdef __ANDROID__
 	panel_min_height = 0;
-	if (height > width) {
+	if ((portrait_split == false) && (height > width)) {
 		game_height = (width * video_height) / SCREEN_WIDTH;
 		panel_min_height = ((width * SCREEN_HEIGHT) / SCREEN_WIDTH) *
 			PORTRAIT_PANEL_MIN_SCALE / 100;
 		portrait_split = height >= game_height + panel_min_height;
+		panel_top = game_height;
 	}
 #endif
 	if (portrait_split) {
-		panel_height = height - game_height;
+		panel_height = height - panel_top;
 		panel_width = (panel_height * SCREEN_WIDTH) / SCREEN_HEIGHT;
 		if (panel_width > width) {
 			panel_width = width;
@@ -429,7 +442,7 @@ void Video::SetWindowSize(int width, int height)
 		}
 
 		softkey_rect.x = (width - panel_width) / 2;
-		softkey_rect.y = game_height + ((height - game_height - panel_height) / 2);
+		softkey_rect.y = panel_top + ((height - panel_top - panel_height) / 2);
 		softkey_rect.w = panel_width;
 		softkey_rect.h = panel_height;
 		menu_rect = softkey_rect;
@@ -895,6 +908,25 @@ void Video::SetSoftKeySafeArea(int left, int right)
 }
 
 //
+// SetFold()
+// split the window at a horizontal hinge (upper screen: game, lower: panel)
+//
+void Video::SetFold(int top, int bottom)
+{
+	if ((top <= 0) || (bottom < top)) {
+		top = -1;
+		bottom = -1;
+	}
+	if ((fold_top != top) || (fold_bottom != bottom)) {
+		fold_top = top;
+		fold_bottom = bottom;
+		if ((window_width > 0) && (window_height > 0)) {
+			SetWindowSize(window_width, window_height);
+		}
+	}
+}
+
+//
 // IsSoftKeyEdge()
 // softkey halves are drawn at the window edges
 // (landscape overlay with side margins only)
@@ -976,10 +1008,16 @@ void Video::Draw()
 #ifdef __ANDROID__
 	int safe_left;
 	int safe_right;
+	int hinge_top;
+	int hinge_bottom;
 
 	// landscape safe area from WindowInsets (Java thread)
 	Android_GetSafeArea(&safe_left, &safe_right);
 	SetSoftKeySafeArea(safe_left, safe_right);
+
+	// foldable hinge from WindowManager (Java thread)
+	Android_GetFold(&hinge_top, &hinge_bottom);
+	SetFold(hinge_top, hinge_bottom);
 #endif // __ANDROID__
 
 	// Force both drawing and erasure of the transient screenshot notice.

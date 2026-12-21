@@ -85,6 +85,8 @@ public:
 										// allow drawing softkey halves at the window edges
 	void SetSoftKeySafeArea(int left, int right);
 										// keep the softkey halves out of the left / right safe areas
+	void SetFold(int top, int bottom);
+										// horizontal hinge of a foldable (window pixels, -1 for none)
 
 	// main scheduler
 	void SetFrameRate(Uint32 rate);
@@ -208,6 +210,10 @@ private:
 										// left safe area for the softkey halves (window pixels)
 	int softkey_safe_right;
 										// right safe area for the softkey halves (window pixels)
+	int fold_top;
+										// top of the horizontal hinge (window pixels, -1 for none)
+	int fold_bottom;
+										// bottom of the horizontal hinge (window pixels, -1 for none)
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
 	bool ra_status_active;
 										// RA owns complete status line
