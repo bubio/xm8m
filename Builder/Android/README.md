@@ -7,19 +7,19 @@
 ## 対応範囲
 
 - 最低動作環境: Android 4.4 / API 19（RA利用時はAndroid 6.0 / API 23以上）
-- compile SDK: Android 16 / API 36
-- target SDK: API 36
+- compile SDK: Android 17 / API 37
+- target SDK: API 37
 - ABI: `armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`
 - SDL: 2.32.10
 
-Android 17 / API 37はSDKにインストールしていても、このプロジェクトでは採用しません。
-API 37をtargetにすると大画面での画面固定・リサイズに追加の挙動変更が入るため、
-compile SDKとtarget SDKはAPI 36に固定します。
+API 37をtargetにしたアプリは、大画面で画面の向き・リサイズの指定が無視されますが、
+ゲームは対象外です。`AndroidManifest.xml` の `android:appCategory="game"` を外さないで
+ください。
 
 ## 必要な環境
 
 - JDK 21（Android Studio同梱のJetBrains Runtimeを推奨）
-- Android SDK Platform 36
+- Android SDK Platform 37.0
 - Android SDK Build-Tools 36.0.0以上
 - Android NDK 23.2.8568313
 
@@ -124,7 +124,7 @@ zipalign -c -P 16 -v 4 app/build/outputs/apk/debug/app-debug.apk
 実行確認では、少なくとも以下を確認します。
 
 - API 19相当での起動
-- API 35/36でのEdge-to-Edgeと没入表示
+- API 35/36/37でのEdge-to-Edgeと没入表示
 - Display Cutout
 - ジェスチャーナビゲーションと3ボタンナビゲーション
 - ROM読込、Intent起動、SAF

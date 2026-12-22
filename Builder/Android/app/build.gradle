@@ -13,7 +13,7 @@ else {
 android {
     namespace = "net.retropc.pi"
     ndkVersion = "23.2.8568313"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         if (buildAsApplication) {
@@ -22,7 +22,7 @@ android {
         // One APK supports API 19+. RetroAchievements is enabled at runtime
         // only on API 23+, where Android Keystore AES-GCM is available.
         minSdk = 19
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 210
         versionName = "2.10"
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
