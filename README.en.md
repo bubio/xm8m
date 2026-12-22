@@ -50,6 +50,8 @@ XM8M is a multi-platform emulator for the PC-8801MA, which is compatible with th
 
 <p align="center">
   <img width="752" src="Documents/Screenshot.png" alt="XM8 Screenshot">
+  <br>
+  <sub>Game shown: <a href="http://inufuto.web.fc2.com/8bit/ascend/">ASCEND</a> by inufuto</sub>
 </p>
 
 This repository was created with permission from P.I.
