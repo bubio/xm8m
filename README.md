@@ -51,6 +51,8 @@ XM8Mは、ＰＩ．さんが開発したXM8をベースにした、PC-8801MA（P
 
 <p align="center">
   <img width="752" src="Documents/Screenshot.png" alt="XM8 Screenshot">
+  <br>
+  <sub>画面のゲーム: <a href="http://inufuto.web.fc2.com/8bit/ascend/">ASCEND</a>（作者: inufutoさん）</sub>
 </p>
 
 このリポジトリは ＰＩ．さんから許可をいただき作成しています。
