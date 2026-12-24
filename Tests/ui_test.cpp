@@ -206,6 +206,79 @@ int main(int, char**)
 		h.Layout(1400, 800, false);
 		h.Point(60, 0, 0, 0); h.Point(700, 400, 320, 200);
 		h.Outside(59, 200); h.Outside(1340, 200);
+		{
+			// Android landscape: softkey halves at the window edges, game unchanged.
+			Video& v = h.Display();
+			int x = 10, y = 400;
+			v.SetSoftKeyEdge(true);
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 5 && y == 200, "edge softkey left half");
+			x = 1399; y = 799;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 639 && y == 399, "edge softkey right half");
+			x = 700; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == -1, "between the halves hits no key");
+			x = 900; y = 400;
+			Require(v.ConvertSoftKeyPointFree(false, &x, &y) && x == 450, "stick keeps the left half mapping");
+			x = 700; y = 400;
+			Require(v.ConvertSoftKeyPointFree(true, &x, &y) && x == 290, "right key keeps the right half mapping");
+			h.Point(700, 400, 320, 200);
+			// Safe areas: the halves move inward and the insets hit no key.
+			v.SetSoftKeySafeArea(50, 30);
+			x = 50; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 0 && y == 200, "left half starts after the left safe area");
+			x = 49; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == -1, "left safe area hits no key");
+			x = 1369; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 639, "right half ends before the right safe area");
+			x = 1370; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == -1, "right safe area hits no key");
+			// Large safe areas shrink both halves, keeping their shape.
+			v.SetSoftKeySafeArea(200, 200);
+			x = 200; y = 87;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 0 && y == 0, "shrunken half keeps its origin");
+			x = 300; y = 50;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == -1, "above a shrunken half hits no key");
+			x = 699; y = 711;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 319 && y == 399, "shrunken half keeps its scale");
+			v.SetSoftKeySafeArea(0, 0);
+			v.SetSoftKeyEdge(false);
+			x = 60; y = 0;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 0 && y == 0, "edge off restores overlay mapping");
+			h.Layout(1280, 800, false);
+			v.SetSoftKeyEdge(true);
+			x = 640; y = 400;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 320 && y == 200, "no side margin keeps overlay mapping");
+			v.SetSoftKeyEdge(false);
+			h.Layout(1400, 800, false);
+		}
+		{
+			// Foldable tabletop: game on the upper screen, panel on the lower one.
+			Video& v = h.Display();
+			h.Layout(1600, 1700, false);
+			v.SetFold(800, 840);
+			// upper screen 1600x800: game 1280x800 centered
+			h.Point(160, 0, 0, 0); h.Point(800, 400, 320, 200); h.Point(1439, 799, 639, 399);
+			h.Outside(159, 400); h.Outside(800, 800);
+			// lower screen 1600x860: panel 1376x860 centered, off the hinge
+			int x = 800, y = 840;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 320 && y == 0, "fold panel starts below the hinge");
+			x = 800; y = 839;
+			Require(!v.ConvertSoftKeyPoint(&x, &y), "hinge hits no key");
+			x = 112; y = 1699;
+			Require(v.ConvertSoftKeyPoint(&x, &y) && x == 0 && y == 399, "fold panel keeps its aspect");
+			x = 111; y = 1200;
+			Require(!v.ConvertSoftKeyPoint(&x, &y), "beside the fold panel hits no key");
+			v.SetMenuMode(true);
+			h.Point(800, 1270, 320, 200); h.Outside(800, 400);
+			v.SetMenuMode(false);
+			// a hinge outside the window or a flat fold keeps the normal layout
+			// a hinge near the window edge leaves too little room: normal layout
+			v.SetFold(1660, 1690);
+			h.Point(800, 850, 320, 200);
+			v.SetFold(1700, 1740);
+			h.Point(800, 850, 320, 200);
+			v.SetFold(-1, -1);
+			h.Point(800, 850, 320, 200);
+		}
 		h.Layout(1280, 1000, false);
 		h.Point(640, 500, 320, 200); h.Outside(640, 99); h.Outside(640, 900);
 		h.Layout(640, 418, true);

@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:installLocation="auto">
+
+    <!-- androidx.window requires API 21; FoldTracker runs only there -->
+    <uses-sdk tools:overrideLibrary="androidx.window,androidx.window.java,androidx.window.core" />
 
     <!-- OpenGL ES 2.0 -->
     <uses-feature android:glEsVersion="0x00020000" />

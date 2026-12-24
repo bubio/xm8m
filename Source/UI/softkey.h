@@ -22,6 +22,8 @@
 										// caps bit
 #define KANA_BIT				0x04
 										// kana bit
+#define SOFTKEY_ACTION_STICK	2
+										// action code (floating virtual stick)
 
 //
 // softkey parameter
@@ -77,23 +79,29 @@ public:
 										// deinitialize
 	void Add(SoftKey *key);
 										// add new instance
-	void Del();
+	virtual void Del();
 										// delete this instance
 	void Reset();
 										// reset draw state
 	void Shift(Uint32 shift);
 										// shift state
-	bool Draw();
+	virtual bool Draw();
 										// draw softkey
 	bool IsPress();
 										// check press
-	void LostFocus();
+	virtual bool IsCapture(int finger);
+										// check this key owns the finger
+	bool IsRightSide();
+										// key is in the right half
+	bool IsAcrossCenter();
+										// key spans the center line
+	virtual void LostFocus();
 										// lost focus
 
 	// event
-	void OnInput(int x, int y, bool button, int finger);
+	virtual void OnInput(int x, int y, bool button, int finger);
 										// input event
-	void OnInputMove(int finger);
+	virtual void OnInputMove(int finger);
 										// move event
 
 	// bi-directional linked list
@@ -106,7 +114,7 @@ public:
 	void SetNext(SoftKey *key);
 										// set previous instance
 
-private:
+protected:
 	enum DrawState {
 		Uninit,
 										// uninitialized
@@ -154,6 +162,60 @@ private:
 										// previous instance
 	static const SoftKey::key_shift shift_table[48 + 1];
 										// shift table
+};
+
+//
+// floating virtual stick
+// (the touched point becomes the center, the drag direction makes ten keys)
+//
+class SoftStick : public SoftKey
+{
+public:
+	SoftStick(App *a);
+										// constructor
+	void Del() override;
+										// delete this instance
+	bool Draw() override;
+										// draw stick
+	bool IsCapture(int finger) override;
+										// check this stick owns the finger
+	void LostFocus() override;
+										// lost focus
+	void OnInput(int x, int y, bool button, int finger) override;
+										// input event
+	void OnInputMove(int finger) override;
+										// move event
+	int GetDirection() const { return stick_dir; }
+										// direction bits (for test)
+
+	enum {
+		DirUp = 0x01,
+		DirDown = 0x02,
+		DirLeft = 0x04,
+		DirRight = 0x08
+	};
+
+private:
+	void Release();
+										// release stick and keys
+	void SetDirection(int dir);
+										// make/break ten keys
+	static int CalcDirection(int dx, int dy);
+										// direction bits from offset
+	void DrawCircle(int cx, int cy, int r, int thick, Uint32 color);
+										// draw circle (thick=0:fill)
+	int origin_x;
+										// center x
+	int origin_y;
+										// center y
+	int current_x;
+										// finger x
+	int current_y;
+										// finger y
+	int stick_dir;
+										// direction bits
+	bool stick_dirty;
+										// redraw request
 };
 
 #endif // SOFTKEY_H

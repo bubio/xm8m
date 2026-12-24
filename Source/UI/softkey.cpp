@@ -30,6 +30,14 @@
 										// inside color
 #define SOFTKEY_MAKECOLOR		RGB_COLOR(0xff, 0x00, 0x00)
 										// make color
+#define SOFTSTICK_RADIUS		56
+										// stick base radius (dot)
+#define SOFTSTICK_KNOB			20
+										// stick knob radius (dot)
+#define SOFTSTICK_DEADZONE		14
+										// no direction within this distance (dot)
+#define SOFTSTICK_RING			3
+										// stick base ring thickness (dot)
 
 //
 // SoftKey()
@@ -338,6 +346,35 @@ bool SoftKey::IsPress()
 }
 
 //
+// IsRightSide()
+// key is in the right half
+//
+bool SoftKey::IsRightSide()
+{
+	return key_rect.x >= (SCREEN_WIDTH / 2);
+}
+
+//
+// IsAcrossCenter()
+// key spans the center line (it can not be split to both edges)
+//
+bool SoftKey::IsAcrossCenter()
+{
+	return (key_rect.x < (SCREEN_WIDTH / 2)) &&
+		((key_rect.x + key_rect.w) > (SCREEN_WIDTH / 2));
+}
+
+//
+// IsCapture()
+// check this key owns the finger
+//
+bool SoftKey::IsCapture(int finger)
+{
+	(void)finger;
+	return false;
+}
+
+//
 // LostFocus()
 // lost focus
 //
@@ -375,7 +412,7 @@ void SoftKey::OnInput(int x, int y, bool button, int finger)
 		if (button == true) {
 			if (key_press == false) {
 				// break another key pressed by same finger
-				input->OnInputMove(this, key_finger);
+				input->OnInputMove(this, finger);
 
 				// make key
 				MakeKey();
@@ -506,6 +543,308 @@ SoftKey* SoftKey::GetNext()
 void SoftKey::SetNext(SoftKey *key)
 {
 	key_next = key;
+}
+
+//
+// SoftStick()
+// constructor
+//
+SoftStick::SoftStick(App *a) : SoftKey(a)
+{
+	origin_x = 0;
+	origin_y = 0;
+	current_x = 0;
+	current_y = 0;
+	stick_dir = 0;
+	stick_dirty = true;
+}
+
+//
+// Del()
+// delete this instance
+//
+void SoftStick::Del()
+{
+	Release();
+	SoftKey::Del();
+}
+
+//
+// IsCapture()
+// check this stick owns the finger
+//
+bool SoftStick::IsCapture(int finger)
+{
+	return (key_press == true) && (key_finger == finger);
+}
+
+//
+// LostFocus()
+// lost focus
+//
+void SoftStick::LostFocus()
+{
+	Release();
+}
+
+//
+// OnInput()
+// input event
+//
+void SoftStick::OnInput(int x, int y, bool button, int finger)
+{
+	int dx;
+	int dy;
+	int dist;
+
+	if (key_press == false) {
+		// start only inside the stick area
+		if (button == false) {
+			return;
+		}
+		if ((x < key_rect.x) || (x >= (key_rect.x + key_rect.w)) ||
+			(y < key_rect.y) || (y >= (key_rect.y + key_rect.h))) {
+			return;
+		}
+
+		// break another key pressed by same finger
+		input->OnInputMove(this, finger);
+
+		// the touched point becomes the center
+		key_press = true;
+		key_finger = finger;
+		origin_x = x;
+		origin_y = y;
+		current_x = x;
+		current_y = y;
+		stick_dirty = true;
+		return;
+	}
+
+	// another finger
+	if (key_finger != finger) {
+		return;
+	}
+
+	// released
+	if (button == false) {
+		Release();
+		return;
+	}
+
+	// follow the finger even outside the stick area
+	current_x = x;
+	current_y = y;
+
+	// drag the center when the finger goes beyond the base,
+	// so that the reverse direction responds at once
+	dx = current_x - origin_x;
+	dy = current_y - origin_y;
+	dist = (int)SDL_sqrt((double)(dx * dx + dy * dy));
+	if (dist > SOFTSTICK_RADIUS) {
+		origin_x = current_x - (dx * SOFTSTICK_RADIUS) / dist;
+		origin_y = current_y - (dy * SOFTSTICK_RADIUS) / dist;
+	}
+
+	SetDirection(CalcDirection(current_x - origin_x, current_y - origin_y));
+	stick_dirty = true;
+}
+
+//
+// OnInputMove()
+// move event
+//
+void SoftStick::OnInputMove(int finger)
+{
+	if ((key_press == true) && (key_finger == finger)) {
+		Release();
+	}
+}
+
+//
+// Release()
+// release stick and keys
+//
+void SoftStick::Release()
+{
+	SetDirection(0);
+	if (key_press == true) {
+		key_press = false;
+		stick_dirty = true;
+	}
+}
+
+//
+// CalcDirection()
+// direction bits from offset (8 directions, 45 degrees each)
+//
+int SoftStick::CalcDirection(int dx, int dy)
+{
+	int ax;
+	int ay;
+	int dir;
+
+	if ((dx * dx + dy * dy) < (SOFTSTICK_DEADZONE * SOFTSTICK_DEADZONE)) {
+		return 0;
+	}
+
+	// tan(22.5 deg) = 0.414 -> 29 / 70
+	ax = (dx < 0) ? -dx : dx;
+	ay = (dy < 0) ? -dy : dy;
+	dir = 0;
+	if ((ay * 70) >= (ax * 29)) {
+		dir |= (dy < 0) ? DirUp : DirDown;
+	}
+	if ((ax * 70) >= (ay * 29)) {
+		dir |= (dx < 0) ? DirLeft : DirRight;
+	}
+
+	return dir;
+}
+
+//
+// SetDirection()
+// make/break ten keys
+//
+void SoftStick::SetDirection(int dir)
+{
+	static const struct {
+		int bit;
+		SDL_Scancode code;
+	} table[4] = {
+		{ DirUp, SDL_SCANCODE_KP_8 },
+		{ DirDown, SDL_SCANCODE_KP_2 },
+		{ DirLeft, SDL_SCANCODE_KP_4 },
+		{ DirRight, SDL_SCANCODE_KP_6 },
+	};
+	int loop;
+	int change;
+
+	change = stick_dir ^ dir;
+	if (change == 0) {
+		return;
+	}
+
+	// break first, then make
+	for (loop=0; loop<4; loop++) {
+		if (((change & table[loop].bit) != 0) && ((dir & table[loop].bit) == 0)) {
+			input->OnKeyUp(true, table[loop].code);
+		}
+	}
+	for (loop=0; loop<4; loop++) {
+		if (((change & table[loop].bit) != 0) && ((dir & table[loop].bit) != 0)) {
+			input->OnKeyDown(true, table[loop].code);
+		}
+	}
+
+	stick_dir = dir;
+	stick_dirty = true;
+}
+
+//
+// DrawCircle()
+// draw circle clipped by the stick area (thick=0:fill)
+//
+void SoftStick::DrawCircle(int cx, int cy, int r, int thick, Uint32 color)
+{
+	int left;
+	int top;
+	int right;
+	int bottom;
+	int x;
+	int y;
+	int d2;
+	int outer;
+	int inner;
+
+	left = SDL_max(cx - r, key_rect.x);
+	top = SDL_max(cy - r, key_rect.y);
+	right = SDL_min(cx + r, key_rect.x + key_rect.w - 1);
+	bottom = SDL_min(cy + r, key_rect.y + key_rect.h - 1);
+	left = SDL_max(left, 0);
+	top = SDL_max(top, 0);
+	right = SDL_min(right, SCREEN_WIDTH - 1);
+	bottom = SDL_min(bottom, SCREEN_HEIGHT - 1);
+
+	outer = r * r;
+	inner = (thick > 0) ? (r - thick) * (r - thick) : -1;
+
+	for (y=top; y<=bottom; y++) {
+		for (x=left; x<=right; x++) {
+			d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+			if ((d2 <= outer) && (d2 > inner)) {
+				frame_buf[y * SCREEN_WIDTH + x] = color;
+			}
+		}
+	}
+}
+
+//
+// Draw()
+// draw stick
+//
+bool SoftStick::Draw()
+{
+	Uint32 alpha;
+	Uint32 fore;
+	Uint32 knob;
+	int cx;
+	int cy;
+	int kx;
+	int ky;
+	int dx;
+	int dy;
+	int dist;
+	int y;
+
+	if ((key_draw != Uninit) && (stick_dirty == false)) {
+		return false;
+	}
+
+	// clear the stick area
+	for (y=key_rect.y; y<(key_rect.y + key_rect.h); y++) {
+		if ((y < 0) || (y >= SCREEN_HEIGHT)) {
+			continue;
+		}
+		memset(&frame_buf[y * SCREEN_WIDTH + key_rect.x], 0, key_rect.w * sizeof(Uint32));
+	}
+
+	alpha = (Uint32)setting->GetSoftKeyAlpha();
+	alpha <<= 24;
+	fore = alpha | SOFTKEY_FORECOLOR;
+	knob = alpha | SOFTKEY_INSIDECOLOR;
+
+	if (key_press == true) {
+		cx = origin_x;
+		cy = origin_y;
+		dx = current_x - origin_x;
+		dy = current_y - origin_y;
+		dist = (int)SDL_sqrt((double)(dx * dx + dy * dy));
+		if (dist > SOFTSTICK_RADIUS) {
+			dx = (dx * SOFTSTICK_RADIUS) / dist;
+			dy = (dy * SOFTSTICK_RADIUS) / dist;
+		}
+		kx = cx + dx;
+		ky = cy + dy;
+		if (stick_dir != 0) {
+			knob = alpha | SOFTKEY_MAKECOLOR;
+		}
+	}
+	else {
+		// guide at the center of the area
+		cx = key_rect.x + key_rect.w / 2;
+		cy = key_rect.y + key_rect.h / 2;
+		kx = cx;
+		ky = cy;
+	}
+
+	DrawCircle(cx, cy, SOFTSTICK_RADIUS, SOFTSTICK_RING, fore);
+	DrawCircle(kx, ky, SOFTSTICK_KNOB, 0, knob);
+
+	key_state = (key_press == true) ? Press : Normal;
+	key_draw = key_state;
+	stick_dirty = false;
+	return true;
 }
 
 //

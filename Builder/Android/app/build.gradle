@@ -13,7 +13,7 @@ else {
 android {
     namespace = "net.retropc.pi"
     ndkVersion = "23.2.8568313"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         if (buildAsApplication) {
@@ -22,9 +22,9 @@ android {
         // One APK supports API 19+. RetroAchievements is enabled at runtime
         // only on API 23+, where Android Keystore AES-GCM is available.
         minSdk = 19
-        targetSdk = 36
-        versionCode = 210
-        versionName = "2.10"
+        targetSdk = 37
+        versionCode = 220
+        versionName = "2.20"
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
         externalNativeBuild {
             ndkBuild {
@@ -95,6 +95,10 @@ dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation 'androidx.core:core:1.13.1'
     implementation 'androidx.documentfile:documentfile:1.0.1'
+    // Foldable hinge (tabletop layout). 1.5 requires API 23; 1.4 requires
+    // API 21 and is loaded only there (see tools:overrideLibrary).
+    implementation 'androidx.window:window:1.4.0'
+    implementation 'androidx.window:window-java:1.4.0'
     testImplementation 'junit:junit:4.13.2'
 }
 

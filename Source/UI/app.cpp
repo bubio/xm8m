@@ -121,7 +121,7 @@ extern "C" void Android_MouseBackRequested(void)
 //
 #define APP_NAME				"XM8 (based on ePC-8801MA)";
 										// application name
-#define APP_VER					0x0210
+#define APP_VER					0x0220
 										// version (BCD)
 #define APP_WIDTH				SCREEN_WIDTH
 										// window width
@@ -5303,6 +5303,10 @@ void App::Poll(SDL_Event *e)
 	case SDL_FINGERUP:
 #ifdef XM8_ENABLE_RETROACHIEVEMENTS
 		if (HandleRaOverlayFinger(e)) {
+			// the virtual stick may hold keys with this finger
+			if (app_menu == false) {
+				input->OnInputMove(NULL, (int)e->tfinger.fingerId);
+			}
 			break;
 		}
 #endif

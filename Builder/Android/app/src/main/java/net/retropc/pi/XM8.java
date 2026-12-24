@@ -158,6 +158,20 @@ public class XM8 extends SDLActivity {
     private static final int ROTATION_LANDSCAPE = 1;
     private static final int ROTATION_PORTRAIT = 2;
     private int mRotationMode = ROTATION_AUTO;
+    private FoldTracker mFoldTracker;
+
+    private void startFoldTracker() {
+        // androidx.window requires API 21; foldables run Android 10 or later.
+        if (Build.VERSION.SDK_INT < 21 || mSurface == null) return;
+        if (mFoldTracker == null) {
+            mFoldTracker = new FoldTracker(this, new FoldTracker.Listener() {
+                @Override public void onFold(int top, int bottom) {
+                    nativeFold(top, bottom);
+                }
+            });
+        }
+        mFoldTracker.start(mSurface);
+    }
 
     private void installSafeAreaInsets() {
         // WindowInsets listeners are unavailable on Android 4.4 (API 19).
@@ -175,8 +189,12 @@ public class XM8 extends SDLActivity {
                 if (getResources().getConfiguration().orientation
                         != Configuration.ORIENTATION_PORTRAIT) {
                     view.setPadding(0, 0, 0, 0);
+                    // The game still uses the full width, but the softkeys
+                    // placed at the window edges keep out of the safe areas.
+                    applyLandscapeSafeArea(insets);
                     return insets;
                 }
+                nativeSafeArea(0, 0);
 
                 if (Build.VERSION.SDK_INT >= 30) {
                     Insets safe = insets.getInsetsIgnoringVisibility(
@@ -213,6 +231,35 @@ public class XM8 extends SDLActivity {
             }
         });
         mLayout.requestApplyInsets();
+    }
+
+    private void applyLandscapeSafeArea(WindowInsets insets) {
+        int left = 0;
+        int right = 0;
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            Insets safe = insets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.displayCutout());
+            left = safe.left;
+            right = safe.right;
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            DisplayCutout cutout = insets.getDisplayCutout();
+            if (cutout != null) {
+                left = cutout.getSafeInsetLeft();
+                right = cutout.getSafeInsetRight();
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= 31) {
+            left = Math.max(left, Math.max(
+                    radiusOf(insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)),
+                    radiusOf(insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT))));
+            right = Math.max(right, Math.max(
+                    radiusOf(insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)),
+                    radiusOf(insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT))));
+        }
+
+        nativeSafeArea(left, right);
     }
 
     @RequiresApi(31)
@@ -312,6 +359,8 @@ public class XM8 extends SDLActivity {
     private native void nativeUri(String treeUri);
     private native void nativeSkipMain(int skip);
     private native void nativeDelete();
+    private static native void nativeSafeArea(int left, int right);
+    private static native void nativeFold(int top, int bottom);
     private static native void nativeRaHttpComplete(long requestId, int result,
             int status, String contentType, byte[] body, String error);
     private static native void nativeRaLoginSubmitted(String username, String password);
@@ -360,6 +409,10 @@ public class XM8 extends SDLActivity {
         nativeBuildVer(Build.VERSION.SDK_INT);
         mAbsPath = getAppFilesDirectory().getAbsolutePath();
         nativeAbsDir(mAbsPath);
+        // The skip flag lives in the native library, which outlives this
+        // activity. Clear the previous launch's result: it is set again when
+        // the window gets focus and the ROMs are checked.
+        nativeSkipMain(0);
 
         // process intent
         if (Intent.ACTION_VIEW.equals(getIntent().getAction())) {
@@ -378,6 +431,7 @@ public class XM8 extends SDLActivity {
         Log.i(LOG_TAG, "onStart");
         // super class
         super.onStart();
+        startFoldTracker();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             if (checkStartActivity()) {
@@ -469,6 +523,12 @@ public class XM8 extends SDLActivity {
         super.onResume();
 
         setupWindow();
+    }
+
+    @Override
+    protected void onStop() {
+        if (mFoldTracker != null) mFoldTracker.stop();
+        super.onStop();
     }
 
     @Override
