@@ -17,6 +17,9 @@ on:
     types: [published]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -124,9 +127,26 @@ jobs:
           name: XM8_Linux_armhf.deb
           path: build/XM8_Linux_armhf.deb
 
-      - name: Update Release deb
-        if: ${{ github.event_name == 'release' && !env.ACT }}
-        uses: svenstaro/upload-release-action@v2
+  # リリースへの添付だけを書き込み権限付きの別ジョブで行う
+  update-release:
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifact
+        if: ${{ !env.ACT }}
+        uses: actions/download-artifact@v8
         with:
-          file: build/XM8_Linux_armhf.deb
-          overwrite: true
+          name: XM8_Linux_armhf.deb
+          path: dist
+
+      - name: Update Release
+        if: ${{ !env.ACT }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG_NAME" dist/XM8_Linux_armhf.deb --clobber

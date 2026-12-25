@@ -21,6 +21,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: windows-2022
@@ -142,23 +145,34 @@ jobs:
           Compress-Archive -Path artifacts_Win32/* -DestinationPath XM8_Windows_x86_32.zip -Force
           Compress-Archive -Path artifacts_ARM64/* -DestinationPath XM8_Windows_ARM64.zip -Force
 
-      - name: Update Release x86_64
+      - name: Upload release zips
         if: ${{ github.event_name == 'release' && !env.ACT }}
-        uses: svenstaro/upload-release-action@v2
+        uses: actions/upload-artifact@v7
         with:
-          file: XM8_Windows_x86_64.zip
-          overwrite: true
+          name: windows-release-zips
+          path: XM8_Windows_*.zip
+          if-no-files-found: error
 
-      - name: Update Release x86_32
-        if: ${{ github.event_name == 'release' && !env.ACT }}
-        uses: svenstaro/upload-release-action@v2
-        with:
-          file: XM8_Windows_x86_32.zip
-          overwrite: true
+  # リリースへの添付だけを書き込み権限付きの別ジョブで行う
+  update-release:
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
-      - name: Update Release ARM64
-        if: ${{ github.event_name == 'release' && !env.ACT }}
-        uses: svenstaro/upload-release-action@v2
+    steps:
+      - name: Download build artifact
+        if: ${{ !env.ACT }}
+        uses: actions/download-artifact@v8
         with:
-          file: XM8_Windows_ARM64.zip
-          overwrite: true
+          name: windows-release-zips
+          path: dist
+
+      - name: Update Release
+        if: ${{ !env.ACT }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG_NAME" dist/XM8_Windows_x86_64.zip dist/XM8_Windows_x86_32.zip dist/XM8_Windows_ARM64.zip --clobber

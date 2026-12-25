@@ -24,6 +24,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -58,16 +61,27 @@ jobs:
           name: XM8_Linux_x86_64.deb
           path: build/XM8_Linux_x86_64.deb
 
-      - name: Update Release rpm
-        if: ${{ github.event_name == 'release' && !env.ACT }}
-        uses: svenstaro/upload-release-action@v2
-        with:
-          file: build/XM8_Linux_x86_64.rpm
-          overwrite: true
+  # リリースへの添付だけを書き込み権限付きの別ジョブで行う
+  update-release:
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
-      - name: Update Release deb
-        if: ${{ github.event_name == 'release' && !env.ACT }}
-        uses: svenstaro/upload-release-action@v2
+    steps:
+      - name: Download build artifact
+        if: ${{ !env.ACT }}
+        uses: actions/download-artifact@v8
         with:
-          file: build/XM8_Linux_x86_64.deb
-          overwrite: true
+          pattern: XM8_Linux_x86_64.*
+          path: dist
+          merge-multiple: true
+
+      - name: Update Release
+        if: ${{ !env.ACT }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG_NAME" dist/XM8_Linux_x86_64.rpm dist/XM8_Linux_x86_64.deb --clobber

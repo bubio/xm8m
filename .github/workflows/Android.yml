@@ -21,6 +21,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build-android:
     runs-on: macos-15
@@ -92,9 +95,26 @@ jobs:
           name: XM8_Android.apk
           path: Builder/Android/app/build/outputs/apk/release/XM8_Android.apk
 
-      - name: Update Release
-        if: ${{ github.event_name == 'release' && !env.ACT }}
-        uses: svenstaro/upload-release-action@v2
+  # リリースへの添付だけを書き込み権限付きの別ジョブで行う
+  update-release:
+    needs: build-android
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifact
+        if: ${{ !env.ACT }}
+        uses: actions/download-artifact@v8
         with:
-          file: Builder/Android/app/build/outputs/apk/release/XM8_Android.apk
-          overwrite: true
+          name: XM8_Android.apk
+          path: dist
+
+      - name: Update Release
+        if: ${{ !env.ACT }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG_NAME" dist/XM8_Android.apk --clobber
