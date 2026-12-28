@@ -146,6 +146,10 @@ VM::VM(EMU* parent_emu) : emu(parent_emu)
 	pc88cpu_sub->set_context_mem(pc88sub);
 	pc88cpu_sub->set_context_io(pc88sub);
 	pc88cpu_sub->set_context_intr(pc88sub);
+	// The uPD765A holds INT until the CPU reads the result (or the data).
+	// The user disk formatter of Makakara does EI/HALT twice for the one result
+	// interrupt of WRITE ID.
+	pc88cpu_sub->set_irq_level_triggered(true);
 #ifdef USE_DEBUGGER
 	pc88cpu_sub->set_context_debugger(new DEBUGGER(this, emu));
 #endif

@@ -2323,7 +2323,9 @@ void Z80::run_one_opecode()
 				icount -= cc_op[0xcd] + cc_ex[0xff];
 			}
 			iff1 = iff2 = 0;
-			intr_req_bit = 0;
+			if(!irq_level) {
+				intr_req_bit = 0;
+			}
 			WZ = PCD;
 		} else {
 			intr_req_bit &= intr_pend_bit;
