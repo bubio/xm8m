@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   build-android:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
@@ -57,7 +57,10 @@ jobs:
       - name: Setup SDL2
         if: steps.cache-sdl2.outputs.cache-hit != 'true'
         working-directory: Builder/Android
-        run: ./setup_sdl2.sh
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh
+          ./setup_sdl2.sh
 
       - name: Run Java unit tests
         working-directory: Builder/Android
