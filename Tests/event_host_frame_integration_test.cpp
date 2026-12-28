@@ -16,6 +16,9 @@
 
 namespace {
 
+// Empty means that the VM finds no ROM at all.
+std::string rom_dir;
+
 struct FrameCounter {
 	int count = 0;
 };
@@ -111,6 +114,78 @@ void CheckFdcStateCompatibility(VM &vm)
 	Require(std::remove(path.c_str()) == 0, "remove temporary FDC state");
 }
 
+// The uPD765A holds INT until the result is read, so the sub-CPU can take the
+// one result interrupt twice. The user disk formatter of Makakara relies on it.
+void CheckFdcInterruptIsLevel(EMU &emu, const std::string &dir)
+{
+	static const uint8 program[] = {
+		0x31, 0xf0, 0x7f,	// 0000 LD SP,7FF0H
+		0xed, 0x46,		// 0003 IM 0 (the sub-CPU gets NOP)
+		0xd3, 0xf8,		// 0005 OUT (F8H),A (drive motor)
+		0x1e, 0x4a,		// 0007 LD E,4AH (READ ID)
+		0xcd, 0x40, 0x00,	// 0009 CALL 0040H
+		0x1e, 0x00,		// 000C LD E,0 (drive 1, head 0)
+		0xcd, 0x40, 0x00,	// 000E CALL 0040H
+		0xfb, 0x76,		// 0011 EI / HALT
+		0xfb, 0x76,		// 0013 EI / HALT (the same interrupt)
+		0x3e, 0x01,		// 0015 LD A,1
+		0x32, 0x00, 0x40,	// 0017 LD (4000H),A
+		0x06, 0x07,		// 001A LD B,7
+		0xdb, 0xfa,		// 001C IN A,(FAH)
+		0xe6, 0xc0,		// 001E AND C0H
+		0xfe, 0xc0,		// 0020 CP C0H
+		0x20, 0xf8,		// 0022 JR NZ,001CH
+		0xdb, 0xfb,		// 0024 IN A,(FBH)
+		0x10, 0xf4,		// 0026 DJNZ 001CH
+		0x3e, 0x02,		// 0028 LD A,2
+		0x32, 0x00, 0x40,	// 002A LD (4000H),A
+		0xfb, 0x76,		// 002D EI / HALT (no interrupt is left)
+		0x3e, 0x03,		// 002F LD A,3
+		0x32, 0x00, 0x40,	// 0031 LD (4000H),A
+		0xf3, 0x76,		// 0034 DI / HALT
+	};
+	static const uint8 send[] = {
+		0xdb, 0xfa,		// 0040 IN A,(FAH)
+		0xe6, 0xc0,		// 0042 AND C0H
+		0xfe, 0x80,		// 0044 CP 80H
+		0x20, 0xf8,		// 0046 JR NZ,0040H
+		0x7b,			// 0048 LD A,E
+		0xd3, 0xfb,		// 0049 OUT (FBH),A
+		0xc9,			// 004B RET
+	};
+	std::vector<uint8> rom(0x2000, 0);
+	std::memcpy(&rom[0x0000], program, sizeof(program));
+	std::memcpy(&rom[0x0040], send, sizeof(send));
+	const std::string rom_path = dir + "/DISK.ROM";
+	FILEIO file;
+	Require(file.Fopen(const_cast<char *>(rom_path.c_str()), FILEIO_WRITE_BINARY),
+		"open the sub-CPU test ROM");
+	file.Fwrite(rom.data(), 1, rom.size());
+	file.Fclose();
+	Require(!file.HasError(), "write the sub-CPU test ROM");
+
+	rom_dir = dir;
+	{
+		VM vm(&emu);
+		vm.initialize_sound(48000, 2400);
+		vm.reset();
+		vm.open_disk(0, const_cast<char *>((dir + "/single.d88").c_str()), 0);
+		DEVICE *sub = vm.get_device(9);
+		Require(sub != nullptr && sub->read_data8(0x0000) == 0x31,
+			"the VM must expose its disk subsystem");
+		sub->write_data8(0x4000, 0);
+		for(int i = 0; i < 120; i++) vm.run();
+		const uint32 step = sub->read_data8(0x4000);
+		Require(step != 0,
+			"the FDC interrupt must stay asserted until the result is read");
+		Require(step == 2,
+			"reading the FDC result must drop the interrupt");
+		vm.close_disk(0);
+	}
+	rom_dir.clear();
+	Require(std::remove(rom_path.c_str()) == 0, "remove the sub-CPU test ROM");
+}
+
 } // namespace
 
 // EVENT itself does not need a window. These definitions provide the smallest
@@ -131,7 +206,10 @@ _TCHAR *EMU::application_path()
 
 _TCHAR *EMU::bios_path(_TCHAR *file_name)
 {
-	return file_name;
+	static std::string path;
+	if(rom_dir.empty()) return file_name;
+	path = rom_dir + "/" + file_name;
+	return const_cast<_TCHAR *>(path.c_str());
 }
 
 void EMU::mute_sound() {}
@@ -242,6 +320,7 @@ int main(int, char **)
 		"unpaced consecutive sound cycles must notify once per completed frame");
 
 	CheckFdcStateCompatibility(vm);
+	CheckFdcInterruptIsLevel(emu, fixture_dir);
 
 	std::puts("event_host_frame_integration_test: PASS");
 	return 0;

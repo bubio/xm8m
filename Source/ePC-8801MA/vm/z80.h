@@ -62,6 +62,7 @@ private:
 	uint8 im, iff1, iff2, icr;
 	bool after_ei, after_ldair;
 	uint32 intr_req_bit, intr_pend_bit;
+	bool irq_level;
 	
 	inline uint8 RM8(uint32 addr);
 	inline void WM8(uint32 addr, uint8 val);
@@ -104,6 +105,7 @@ public:
 	Z80(VM* parent_vm, EMU* parent_emu) : DEVICE(parent_vm, parent_emu)
 	{
 		busreq = false;
+		irq_level = false;
 #ifdef Z80_PSEUDO_BIOS
 		d_bios = NULL;
 #endif
@@ -177,6 +179,12 @@ public:
 	void set_context_intr(DEVICE* device)
 	{
 		d_pic = device;
+	}
+	// The device drives SIG_CPU_IRQ as a level and drops it by itself: accepting
+	// an interrupt does not clear the request.
+	void set_irq_level_triggered(bool value)
+	{
+		irq_level = value;
 	}
 #ifdef Z80_PSEUDO_BIOS
 	void set_context_bios(DEVICE* device)
